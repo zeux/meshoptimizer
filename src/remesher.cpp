@@ -721,6 +721,85 @@ static size_t polygonize(float* destination, unsigned int* ids, size_t max_trian
 	return result;
 }
 
+struct Side
+{
+	float nx, ny, nz;
+};
+
+static void thicken(float* destination, unsigned int* ids, Side* sides, size_t count, const Voxel* voxels, size_t voxel_count, float scale)
+{
+	memset(sides, 0, voxel_count * 2 * sizeof(Side));
+
+	// classify sides: remap ids[] to 2*v+s where s is 0/1 for each corner
+	// note that the sides may not be consistent across the neighbors; a separate pass has to validate the assignments
+	for (size_t i = 0; i < count; ++i)
+	{
+		assert(ids[i * 3 + 0] < voxel_count && ids[i * 3 + 1] < voxel_count && ids[i * 3 + 2] < voxel_count);
+
+		const Voxel& va = voxels[ids[i * 3 + 0]];
+		const Voxel& vb = voxels[ids[i * 3 + 1]];
+		const Voxel& vc = voxels[ids[i * 3 + 2]];
+
+		// compute output triangle normal
+		float ex = vb.px - va.px, ey = vb.py - va.py, ez = vb.pz - va.pz;
+		float fx = vc.px - va.px, fy = vc.py - va.py, fz = vc.pz - va.pz;
+
+		float nx = ey * fz - ez * fy, ny = ez * fx - ex * fz, nz = ex * fy - ey * fx;
+
+		// each side is classified against the accumulated normal in the source voxel
+		ids[i * 3 + 0] = ids[i * 3 + 0] * 2 + (nx * va.nx + ny * va.ny + nz * va.nz < 0.f);
+		ids[i * 3 + 1] = ids[i * 3 + 1] * 2 + (nx * vb.nx + ny * vb.ny + nz * vb.nz < 0.f);
+		ids[i * 3 + 2] = ids[i * 3 + 2] * 2 + (nx * vc.nx + ny * vc.ny + nz * vc.nz < 0.f);
+
+		// accumulate normal for each side which will be used for displacement
+		sides[ids[i * 3 + 0]].nx += nx, sides[ids[i * 3 + 0]].ny += ny, sides[ids[i * 3 + 0]].nz += nz;
+		sides[ids[i * 3 + 1]].nx += nx, sides[ids[i * 3 + 1]].ny += ny, sides[ids[i * 3 + 1]].nz += nz;
+		sides[ids[i * 3 + 2]].nx += nx, sides[ids[i * 3 + 2]].ny += ny, sides[ids[i * 3 + 2]].nz += nz;
+	}
+
+	// compute final side displacements
+	float displacement = 0.1f / scale;
+
+	for (size_t i = 0; i < voxel_count; ++i)
+	{
+		const Voxel& vox = voxels[i];
+		Side* s0 = &sides[i * 2 + 0];
+		Side* s1 = &sides[i * 2 + 1];
+
+		float l0 = sqrtf(s0->nx * s0->nx + s0->ny * s0->ny + s0->nz * s0->nz);
+		float l1 = sqrtf(s1->nx * s1->nx + s1->ny * s1->ny + s1->nz * s1->nz);
+
+		if (l0 == 0.f || l1 == 0.f)
+		{
+			// single-sided classification: only move vertex if normal is not aligned with source normal to avoid expanding the boundary
+			Side* sn = (l0 == 0.f) ? s1 : s0;
+
+			if (sn->nx * vox.nx + sn->ny * vox.ny + sn->nz * vox.nz >= 0.f)
+				l0 = l1 = 0.f;
+		}
+		else
+		{
+			// double-sided classification: we need to validate the edge pairing (TODO)
+		}
+
+		float d0 = l0 > 0.f ? displacement / l0 : 0.f;
+		float d1 = l1 > 0.f ? displacement / l1 : 0.f;
+
+		s0->nx *= d0, s0->ny *= d0, s0->nz *= d0;
+		s1->nx *= d1, s1->ny *= d1, s1->nz *= d1;
+	}
+
+	// adjust all vertex positions based on corner ids
+	for (size_t i = 0; i < count * 3; ++i)
+	{
+		Side* s = &sides[ids[i]];
+
+		destination[i * 3 + 0] += s->nx;
+		destination[i * 3 + 1] += s->ny;
+		destination[i * 3 + 2] += s->nz;
+	}
+}
+
 } // namespace meshopt
 
 size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, int resolution, unsigned int options)
@@ -800,6 +879,14 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 
 	// output triangles from the voxel grid; if destination is NULL, this still counts the number of triangles that would be generated
 	size_t result = polygonize(destination, ids, max_triangle_count, grid, rowmap, voxels, resolution, scale, offset, options);
+
+	if (destination && (options & meshopt_RemeshThicken))
+	{
+		size_t count = result < max_triangle_count ? result : max_triangle_count;
+
+		Side* sides = allocator.allocate<Side>(voxel_count * 2);
+		thicken(destination, ids, sides, count, voxels, voxel_count, scale);
+	}
 
 #if TRACE
 	printf("remesher: %zu triangles (%zu capacity)\n", result, max_triangle_count);
