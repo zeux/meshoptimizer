@@ -111,15 +111,17 @@
 			import { GUI } from 'lil-gui';
 
 			var container;
-			var camera, renderer, scene, controls, model, merged, remeshed, remeshMaterial, wireframeMaterial, stats;
+			var camera, renderer, scene, controls, model, merged, remeshed, remeshMaterial, wireframeMaterial, backfaceMaterial, stats;
 			var paintCache = null;
 			var progressLabel = document.getElementById('progress-label');
 
 			var settings = {
 				wireframe: false,
 				wireframeOverlay: false,
+				backfaces: false,
 				resolution: 100,
 				thicken: false,
+				smooth: false,
 				shell: false,
 				solve: true,
 				debug: false,
@@ -187,10 +189,12 @@
 			var guiDisplay = gui.addFolder('Display');
 			guiDisplay.add(settings, 'wireframe').onChange(update);
 			guiDisplay.add(settings, 'wireframeOverlay').onChange(update);
+			guiDisplay.add(settings, 'backfaces').onChange(update);
 
 			var guiRemesh = gui.addFolder('Remesh');
 			guiRemesh.add(settings, 'resolution', 4, 256, 1);
-			guiRemesh.add(settings, 'thicken').disable();
+			guiRemesh.add(settings, 'thicken');
+			guiRemesh.add(settings, 'smooth');
 			guiRemesh.add(settings, 'shell');
 			guiRemesh.add(settings, 'solve');
 			guiRemesh.add(settings, 'debug');
@@ -274,6 +278,7 @@
 
 				remeshMaterial = new THREE.MeshStandardMaterial({ color: 0xdddddd, polygonOffsetFactor: 0.5, polygonOffsetUnits: 16 });
 				wireframeMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, visible: false });
+				backfaceMaterial = new THREE.MeshStandardMaterial({ color: 0xff5a00, side: THREE.BackSide, visible: false, polygonOffset: true });
 
 				// Create controls
 				controls = new OrbitControls(camera, renderer.domElement);
@@ -507,6 +512,7 @@
 				await showProgress('remesh');
 				var flags = [];
 				if (settings.thicken) flags.push('Thicken');
+				if (settings.smooth) flags.push('Smooth');
 				if (settings.shell) flags.push('Shell');
 				if (settings.solve) flags.push('Solve');
 				if (settings.debug) flags.push('_InternalDebug');
@@ -600,14 +606,15 @@
 				}
 				material.needsUpdate = true;
 
-				// remesh material + wireframe overlay material
+				// remesh material + wireframe overlay material + back face material
 				geometry.addGroup(0, geometry.index.count, 0);
 				geometry.addGroup(0, geometry.index.count, 1);
+				geometry.addGroup(0, geometry.index.count, 2);
 
 				clearRemeshed();
 				remeshMaterial.dispose();
 				remeshMaterial = material;
-				remeshed = new THREE.Mesh(geometry, [remeshMaterial, wireframeMaterial]);
+				remeshed = new THREE.Mesh(geometry, [remeshMaterial, wireframeMaterial, backfaceMaterial]);
 				model.visible = false;
 				scene.add(remeshed);
 				showTexture('texture-view', remeshMaterial.map);
@@ -708,7 +715,10 @@
 
 			function update() {
 				remeshMaterial.polygonOffset = settings.wireframeOverlay;
+				backfaceMaterial.polygonOffsetFactor = remeshMaterial.polygonOffset ? remeshMaterial.polygonOffsetFactor : 0;
+				backfaceMaterial.polygonOffsetUnits = (remeshMaterial.polygonOffset ? remeshMaterial.polygonOffsetUnits : 0) - 1;
 				wireframeMaterial.visible = settings.wireframeOverlay;
+				backfaceMaterial.visible = settings.backfaces;
 
 				scene.traverse(function (child) {
 					if (child.isMesh) {
