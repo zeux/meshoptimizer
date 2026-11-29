@@ -554,7 +554,7 @@ static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int o
 #endif
 }
 
-static void emitVertex(float* result, int x, int y, int z, int corner, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, const float offset[3])
+static unsigned int emitVertex(float* result, int x, int y, int z, int corner, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, const float offset[3])
 {
 	int ox = corner & 1, oy = (corner >> 1) & 1, oz = (corner >> 2) & 1;
 
@@ -567,6 +567,8 @@ static void emitVertex(float* result, int x, int y, int z, int corner, const uns
 	result[0] = vox.px + offset[0];
 	result[1] = vox.py + offset[1];
 	result[2] = vox.pz + offset[2];
+
+	return unsigned(&vox - voxels);
 }
 
 static bool octantDecider(int x, int y, int z, int cube, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution)
@@ -630,7 +632,7 @@ static bool quadricDecider(int x, int y, int z, int cube, const unsigned char* g
 	return error0 > sum.w * (0.1f * 0.1f * rscale * rscale) && error1 < error0 * (0.85f * 0.85f);
 }
 
-static size_t polygonize(float* destination, size_t max_triangle_count, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, float scale, const float offset[3], unsigned int options)
+static size_t polygonize(float* destination, unsigned int* ids, size_t max_triangle_count, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, float scale, const float offset[3], unsigned int options)
 {
 	size_t result = 0;
 	size_t slice = size_t(resolution) * size_t(resolution);
@@ -687,9 +689,16 @@ static size_t polygonize(float* destination, size_t max_triangle_count, const un
 					{
 						unsigned short tri = tris[i];
 
-						emitVertex(&destination[result * 9 + 0], x, y, z, (tri >> 8) & 0xf, grid, rowmap, voxels, resolution, offset);
-						emitVertex(&destination[result * 9 + 3], x, y, z, (tri >> 4) & 0xf, grid, rowmap, voxels, resolution, offset);
-						emitVertex(&destination[result * 9 + 6], x, y, z, (tri >> 0) & 0xf, grid, rowmap, voxels, resolution, offset);
+						unsigned int a = emitVertex(&destination[result * 9 + 0], x, y, z, (tri >> 8) & 0xf, grid, rowmap, voxels, resolution, offset);
+						unsigned int b = emitVertex(&destination[result * 9 + 3], x, y, z, (tri >> 4) & 0xf, grid, rowmap, voxels, resolution, offset);
+						unsigned int c = emitVertex(&destination[result * 9 + 6], x, y, z, (tri >> 0) & 0xf, grid, rowmap, voxels, resolution, offset);
+
+						if (ids)
+						{
+							ids[result * 3 + 0] = a;
+							ids[result * 3 + 1] = b;
+							ids[result * 3 + 2] = c;
+						}
 					}
 
 					result++;
@@ -771,8 +780,14 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 	if (voxels)
 		solve(voxels, voxel_count, scale, options);
 
+	// some processing modes require an explicit triangulation; this is purely internal, the output remains unindexed
+	unsigned int* ids = NULL;
+
+	if (destination && (options & (meshopt_RemeshSmooth | meshopt_RemeshThicken)))
+		ids = allocator.allocate<unsigned int>(max_triangle_count * 3);
+
 	// output triangles from the voxel grid; if destination is NULL, this still counts the number of triangles that would be generated
-	size_t result = polygonize(destination, max_triangle_count, grid, rowmap, voxels, resolution, scale, offset, options);
+	size_t result = polygonize(destination, ids, max_triangle_count, grid, rowmap, voxels, resolution, scale, offset, options);
 
 #if TRACE
 	printf("remesher: %zu triangles (%zu capacity)\n", result, max_triangle_count);

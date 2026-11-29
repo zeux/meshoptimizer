@@ -978,6 +978,10 @@ enum
 	meshopt_RemeshShell = 1 << 0,
 	/* Compute optimal output positions that approximate the original surface as closely as possible. */
 	meshopt_RemeshSolve = 1 << 1,
+	/* Smooth output positions, adhering to the original surface if solving is enabled. */
+	meshopt_RemeshSmooth = 1 << 2,
+	/* Thicken thin surfaces, producing unique vertex positions for each side. */
+	meshopt_RemeshThicken = 1 << 3,
 };
 
 /**
