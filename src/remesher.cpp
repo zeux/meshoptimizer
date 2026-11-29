@@ -724,7 +724,19 @@ static size_t polygonize(float* destination, unsigned int* ids, size_t max_trian
 struct Side
 {
 	float nx, ny, nz;
+	unsigned int h;
 };
+
+static unsigned int hashEdge(unsigned int h)
+{
+	// MurmurHash2 finalizer with an extra pre-multiplication as the input is a small integer
+	h *= 0x5bd1e995;
+	h ^= h >> 13;
+	h *= 0x5bd1e995;
+	h ^= h >> 15;
+
+	return h;
+}
 
 static void thicken(float* destination, unsigned int* ids, Side* sides, size_t count, const Voxel* voxels, size_t voxel_count, float scale)
 {
@@ -755,6 +767,13 @@ static void thicken(float* destination, unsigned int* ids, Side* sides, size_t c
 		sides[ids[i * 3 + 0]].nx += nx, sides[ids[i * 3 + 0]].ny += ny, sides[ids[i * 3 + 0]].nz += nz;
 		sides[ids[i * 3 + 1]].nx += nx, sides[ids[i * 3 + 1]].ny += ny, sides[ids[i * 3 + 1]].nz += nz;
 		sides[ids[i * 3 + 2]].nx += nx, sides[ids[i * 3 + 2]].ny += ny, sides[ids[i * 3 + 2]].nz += nz;
+
+		// accumulate hash for each side which will be used to validate edge pairing
+		unsigned int ha = hashEdge(ids[i * 3 + 0]), hb = hashEdge(ids[i * 3 + 1]), hc = hashEdge(ids[i * 3 + 2]);
+
+		sides[ids[i * 3 + 0]].h += hc - hb;
+		sides[ids[i * 3 + 1]].h += ha - hc;
+		sides[ids[i * 3 + 2]].h += hb - ha;
 	}
 
 	// compute final side displacements
@@ -779,7 +798,9 @@ static void thicken(float* destination, unsigned int* ids, Side* sides, size_t c
 		}
 		else
 		{
-			// double-sided classification: we need to validate the edge pairing (TODO)
+			// double-sided classification: only split vertex if adjacent triangles are classified into two properly paired sets
+			if ((s0->h | s1->h) != 0)
+				l0 = l1 = 0.f;
 		}
 
 		float d0 = l0 > 0.f ? displacement / l0 : 0.f;
