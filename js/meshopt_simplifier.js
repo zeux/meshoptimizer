@@ -350,7 +350,8 @@ var MeshoptSimplifier = (function () {
 	var remeshOptions = {
 		Shell: 1,
 		Solve: 2,
-		Thicken: 0, // currently a no-op but may be re-added in the future
+		Smooth: 4,
+		Thicken: 8,
 		_InternalDebug: 1 << 30, // internal, don't use!
 	};
 
