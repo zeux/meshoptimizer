@@ -791,22 +791,16 @@ static void thicken(float* destination, unsigned int* ids, Patch* patches, size_
 		const Voxel& vox = voxels[i];
 		Patch& p = patches[i];
 
+		if (!p.mask)
+			continue;
+
 		float l = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
+		float dn = p.x * vox.nx + p.y * vox.ny + p.z * vox.nz;
 
-		if (p.mask == 3)
-		{
-			// double-sided classification: only split vertex if adjacent triangles are classified into two properly paired sets
-			l = ((p.h[0] | p.h[1]) != 0) ? 0.f : l;
-		}
-		else if (p.mask)
-		{
-			// single-sided classification: only move vertex if normal is not aligned with source normal to avoid expanding the boundary
-			float flip = (p.mask == 1) ? 1 : -1;
-
-			l = (flip * (p.x * vox.nx + p.y * vox.ny + p.z * vox.nz) >= 0.f) ? 0.f : l;
-		}
-
-		float d = l > 0.f ? displacement / l : 0.f;
+		// double-sided classification: only split vertex if adjacent triangles are classified into two properly paired sets
+		// single-sided classification: only move vertex if normal is not aligned with source normal to avoid expanding the boundary
+		bool move = (p.mask == 3) ? (p.h[0] | p.h[1]) == 0 : (p.mask == 1 ? dn : -dn) < 0.f;
+		float d = move && l > 0.f ? displacement / l : 0.f;
 
 		p.x *= d, p.y *= d, p.z *= d;
 	}
@@ -868,9 +862,7 @@ static void smooth(float* destination, const unsigned int* ids, Patch* patches, 
 
 		float l = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
 
-		p.x = 0.f;
-		p.y = 0.f;
-		p.z = 0.f;
+		p.x = p.y = p.z = 0.f;
 		p.w = l < p.w * 0.5f ? 0.f : l / p.w * 2.f - 1.f;
 	}
 
@@ -885,7 +877,7 @@ static void smooth(float* destination, const unsigned int* ids, Patch* patches, 
 			p.x += vn.px + vp.px;
 			p.y += vn.py + vp.py;
 			p.z += vn.pz + vp.pz;
-			p.h[0] += 2;
+			p.mask += 2; // reuse mask for neighbor count
 		}
 
 	// update voxel positions with the neighbor average
@@ -894,10 +886,10 @@ static void smooth(float* destination, const unsigned int* ids, Patch* patches, 
 		Voxel& vox = voxels[i];
 		const Patch& p = patches[i];
 
-		if (p.h[0] == 0)
+		if (p.mask == 0)
 			continue;
 
-		float s = 1.f / float(int(p.h[0]));
+		float s = 1.f / float(int(p.mask));
 
 		// use normal agreement (p.w) to interpolate between original position and averaged position
 		vox.px = (vox.px + (p.x * s - vox.px) * p.w) * vox.w;
