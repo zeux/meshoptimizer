@@ -724,6 +724,7 @@ static size_t polygonize(float* destination, unsigned int* ids, size_t max_trian
 struct Patch
 {
 	float x, y, z;
+	float w;
 
 	unsigned int h[2];
 	unsigned int mask;
@@ -831,6 +832,51 @@ static void smooth(float* destination, const unsigned int* ids, Patch* patches, 
 
 	memset(patches, 0, voxel_count * sizeof(Patch));
 
+	// average triangle normals for each voxel; we need this to reduce or disable smoothing for creases/rims
+	for (size_t i = 0; i < count; ++i)
+	{
+		unsigned int a = ids[i * 3 + 0], b = ids[i * 3 + 1], c = ids[i * 3 + 2];
+		assert(a < voxel_count && b < voxel_count && c < voxel_count);
+
+		const Voxel& va = voxels[a];
+		const Voxel& vb = voxels[b];
+		const Voxel& vc = voxels[c];
+
+		// compute output triangle normal
+		float ex = vb.px - va.px, ey = vb.py - va.py, ez = vb.pz - va.pz;
+		float fx = vc.px - va.px, fy = vc.py - va.py, fz = vc.pz - va.pz;
+
+		float nx = ey * fz - ez * fy, ny = ez * fx - ex * fz, nz = ex * fy - ey * fx;
+		float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+		float ns = nl > 0.f ? 1.f / nl : 0.f;
+
+		for (int k = 0; k < 3; ++k)
+		{
+			Patch& p = patches[ids[i * 3 + k]];
+
+			p.x += nx * ns;
+			p.y += ny * ns;
+			p.z += nz * ns;
+			p.w += 1.f;
+		}
+	}
+
+	// compute normal agreement; for flat regions we'd expect the length of accumulated normal to be close to ~w
+	for (size_t i = 0; i < voxel_count; ++i)
+	{
+		Patch& p = patches[i];
+
+		if (p.w == 0.f)
+			continue;
+
+		float l = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
+
+		p.x = 0.f;
+		p.y = 0.f;
+		p.z = 0.f;
+		p.w = l < p.w * 0.5f ? 0.f : l / p.w * 2.f - 1.f;
+	}
+
 	// average neighbor positions for each voxel
 	for (size_t i = 0; i < count; ++i)
 		for (int k = 0; k < 3; ++k)
@@ -854,11 +900,12 @@ static void smooth(float* destination, const unsigned int* ids, Patch* patches, 
 		if (p.h[0] == 0)
 			continue;
 
-		float w = vox.w / float(int(p.h[0]));
+		float s = 1.f / float(int(p.h[0]));
 
-		vox.px = p.x * w;
-		vox.py = p.y * w;
-		vox.pz = p.z * w;
+		// use normal agreement (p.w) to interpolate between original position and averaged position
+		vox.px = (vox.px + (p.x * s - vox.px) * p.w) * vox.w;
+		vox.py = (vox.py + (p.y * s - vox.py) * p.w) * vox.w;
+		vox.pz = (vox.pz + (p.z * s - vox.pz) * p.w) * vox.w;
 	}
 
 	solve(voxels, voxel_count, scale, options);
