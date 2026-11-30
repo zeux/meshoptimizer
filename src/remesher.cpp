@@ -795,6 +795,10 @@ static void thicken(float* destination, unsigned int* ids, Side* sides, size_t c
 
 			if (sn->nx * vox.nx + sn->ny * vox.ny + sn->nz * vox.nz >= 0.f)
 				l0 = l1 = 0.f;
+
+			// make sure both sides share the offset (one side may have assigned corners from degenerate triangles)
+			*s0 = *s1 = *sn;
+			l0 = l1 = l0 + l1;
 		}
 		else
 		{
