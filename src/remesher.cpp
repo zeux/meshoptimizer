@@ -721,10 +721,12 @@ static size_t polygonize(float* destination, unsigned int* ids, size_t max_trian
 	return result;
 }
 
-struct Side
+struct Patch
 {
-	float nx, ny, nz;
-	unsigned int h;
+	float x, y, z;
+
+	unsigned int h[2];
+	unsigned int mask;
 };
 
 static unsigned int hashEdge(unsigned int h)
@@ -738,19 +740,20 @@ static unsigned int hashEdge(unsigned int h)
 	return h;
 }
 
-static void thicken(float* destination, unsigned int* ids, Side* sides, size_t count, const Voxel* voxels, size_t voxel_count, float scale)
+static void thicken(float* destination, unsigned int* ids, Patch* patches, size_t count, const Voxel* voxels, size_t voxel_count, float scale)
 {
-	memset(sides, 0, voxel_count * 2 * sizeof(Side));
+	memset(patches, 0, voxel_count * sizeof(Patch));
 
 	// classify sides: remap ids[] to 2*v+s where s is 0/1 for each corner
 	// note that the sides may not be consistent across the neighbors; a separate pass has to validate the assignments
 	for (size_t i = 0; i < count; ++i)
 	{
-		assert(ids[i * 3 + 0] < voxel_count && ids[i * 3 + 1] < voxel_count && ids[i * 3 + 2] < voxel_count);
+		unsigned int a = ids[i * 3 + 0], b = ids[i * 3 + 1], c = ids[i * 3 + 2];
+		assert(a < voxel_count && b < voxel_count && c < voxel_count);
 
-		const Voxel& va = voxels[ids[i * 3 + 0]];
-		const Voxel& vb = voxels[ids[i * 3 + 1]];
-		const Voxel& vc = voxels[ids[i * 3 + 2]];
+		const Voxel& va = voxels[a];
+		const Voxel& vb = voxels[b];
+		const Voxel& vc = voxels[c];
 
 		// compute output triangle normal
 		float ex = vb.px - va.px, ey = vb.py - va.py, ez = vb.pz - va.pz;
@@ -758,22 +761,35 @@ static void thicken(float* destination, unsigned int* ids, Side* sides, size_t c
 
 		float nx = ey * fz - ez * fy, ny = ez * fx - ex * fz, nz = ex * fy - ey * fx;
 
-		// each side is classified against the accumulated normal in the source voxel
-		ids[i * 3 + 0] = ids[i * 3 + 0] * 2 + (nx * va.nx + ny * va.ny + nz * va.nz < 0.f);
-		ids[i * 3 + 1] = ids[i * 3 + 1] * 2 + (nx * vb.nx + ny * vb.ny + nz * vb.nz < 0.f);
-		ids[i * 3 + 2] = ids[i * 3 + 2] * 2 + (nx * vc.nx + ny * vc.ny + nz * vc.nz < 0.f);
+		Patch& pa = patches[a];
+		Patch& pb = patches[b];
+		Patch& pc = patches[c];
+
+		// each side is classified against the accumulated normal in the patch
+		ids[i * 3 + 0] = a * 2 + (nx * pa.x + ny * pa.y + nz * pa.z < 0.f);
+		ids[i * 3 + 1] = b * 2 + (nx * pb.x + ny * pb.y + nz * pb.z < 0.f);
+		ids[i * 3 + 2] = c * 2 + (nx * pc.x + ny * pc.y + nz * pc.z < 0.f);
 
 		// accumulate normal for each side which will be used for displacement
-		sides[ids[i * 3 + 0]].nx += nx, sides[ids[i * 3 + 0]].ny += ny, sides[ids[i * 3 + 0]].nz += nz;
-		sides[ids[i * 3 + 1]].nx += nx, sides[ids[i * 3 + 1]].ny += ny, sides[ids[i * 3 + 1]].nz += nz;
-		sides[ids[i * 3 + 2]].nx += nx, sides[ids[i * 3 + 2]].ny += ny, sides[ids[i * 3 + 2]].nz += nz;
+		int sa = (ids[i * 3 + 0] & 1) ? -1 : 1;
+		int sb = (ids[i * 3 + 1] & 1) ? -1 : 1;
+		int sc = (ids[i * 3 + 2] & 1) ? -1 : 1;
+
+		pa.x += nx * sa, pa.y += ny * sa, pa.z += nz * sa;
+		pb.x += nx * sb, pb.y += ny * sb, pb.z += nz * sb;
+		pc.x += nx * sc, pc.y += ny * sc, pc.z += nz * sc;
 
 		// accumulate hash for each side which will be used to validate edge pairing
 		unsigned int ha = hashEdge(ids[i * 3 + 0]), hb = hashEdge(ids[i * 3 + 1]), hc = hashEdge(ids[i * 3 + 2]);
 
-		sides[ids[i * 3 + 0]].h += hc - hb;
-		sides[ids[i * 3 + 1]].h += ha - hc;
-		sides[ids[i * 3 + 2]].h += hb - ha;
+		pa.h[sa < 0] += hc - hb;
+		pb.h[sb < 0] += ha - hc;
+		pc.h[sc < 0] += hb - ha;
+
+		// also record sides for each patch
+		pa.mask |= 1u << (sa < 0);
+		pb.mask |= 1u << (sb < 0);
+		pc.mask |= 1u << (sc < 0);
 	}
 
 	// compute final side displacements
@@ -782,83 +798,74 @@ static void thicken(float* destination, unsigned int* ids, Side* sides, size_t c
 	for (size_t i = 0; i < voxel_count; ++i)
 	{
 		const Voxel& vox = voxels[i];
-		Side* s0 = &sides[i * 2 + 0];
-		Side* s1 = &sides[i * 2 + 1];
+		Patch& p = patches[i];
 
-		float l0 = sqrtf(s0->nx * s0->nx + s0->ny * s0->ny + s0->nz * s0->nz);
-		float l1 = sqrtf(s1->nx * s1->nx + s1->ny * s1->ny + s1->nz * s1->nz);
+		float l = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
 
-		if (l0 == 0.f || l1 == 0.f)
-		{
-			// single-sided classification: only move vertex if normal is not aligned with source normal to avoid expanding the boundary
-			Side* sn = (l0 == 0.f) ? s1 : s0;
-
-			if (sn->nx * vox.nx + sn->ny * vox.ny + sn->nz * vox.nz >= 0.f)
-				l0 = l1 = 0.f;
-
-			// make sure both sides share the offset (one side may have assigned corners from degenerate triangles)
-			*s0 = *s1 = *sn;
-			l0 = l1 = l0 + l1;
-		}
-		else
+		if (p.mask == 3)
 		{
 			// double-sided classification: only split vertex if adjacent triangles are classified into two properly paired sets
-			if ((s0->h | s1->h) != 0)
-				l0 = l1 = 0.f;
+			l = ((p.h[0] | p.h[1]) != 0) ? 0.f : l;
+		}
+		else if (p.mask)
+		{
+			// single-sided classification: only move vertex if normal is not aligned with source normal to avoid expanding the boundary
+			float flip = (p.mask == 1) ? 1 : -1;
+
+			l = (flip * (p.x * vox.nx + p.y * vox.ny + p.z * vox.nz) >= 0.f) ? 0.f : l;
 		}
 
-		float d0 = l0 > 0.f ? displacement / l0 : 0.f;
-		float d1 = l1 > 0.f ? displacement / l1 : 0.f;
+		float d = l > 0.f ? displacement / l : 0.f;
 
-		s0->nx *= d0, s0->ny *= d0, s0->nz *= d0;
-		s1->nx *= d1, s1->ny *= d1, s1->nz *= d1;
+		p.x *= d, p.y *= d, p.z *= d;
 	}
 
 	// adjust all vertex positions based on corner ids
 	for (size_t i = 0; i < count * 3; ++i)
 	{
-		Side* s = &sides[ids[i]];
+		const Patch& p = patches[ids[i] >> 1];
+		float d = (ids[i] & 1) ? -1.f : 1.f;
 
-		destination[i * 3 + 0] += s->nx;
-		destination[i * 3 + 1] += s->ny;
-		destination[i * 3 + 2] += s->nz;
+		destination[i * 3 + 0] += p.x * d;
+		destination[i * 3 + 1] += p.y * d;
+		destination[i * 3 + 2] += p.z * d;
 	}
 }
 
-static void smooth(float* destination, const unsigned int* ids, Side* sides, size_t count, Voxel* voxels, size_t voxel_count, float scale, const float offset[3], unsigned int options)
+static void smooth(float* destination, const unsigned int* ids, Patch* patches, size_t count, Voxel* voxels, size_t voxel_count, float scale, const float offset[3], unsigned int options)
 {
 	static const int next[5] = {1, 2, 0, 1, 2};
 
-	memset(sides, 0, voxel_count * sizeof(Side));
+	memset(patches, 0, voxel_count * sizeof(Patch));
 
 	// average neighbor positions for each voxel
 	for (size_t i = 0; i < count; ++i)
 		for (int k = 0; k < 3; ++k)
 		{
-			Side& s = sides[ids[i * 3 + k]];
+			Patch& p = patches[ids[i * 3 + k]];
 			const Voxel& vn = voxels[ids[i * 3 + next[k]]];
 			const Voxel& vp = voxels[ids[i * 3 + next[k + 1]]];
 
-			s.nx += vn.px + vp.px;
-			s.ny += vn.py + vp.py;
-			s.nz += vn.pz + vp.pz;
-			s.h += 2;
+			p.x += vn.px + vp.px;
+			p.y += vn.py + vp.py;
+			p.z += vn.pz + vp.pz;
+			p.h[0] += 2;
 		}
 
 	// update voxel positions with the neighbor average
 	for (size_t i = 0; i < voxel_count; ++i)
 	{
 		Voxel& vox = voxels[i];
-		const Side& s = sides[i];
+		const Patch& p = patches[i];
 
-		if (s.h == 0)
+		if (p.h[0] == 0)
 			continue;
 
-		float w = vox.w / float(int(s.h));
+		float w = vox.w / float(int(p.h[0]));
 
-		vox.px = s.nx * w;
-		vox.py = s.ny * w;
-		vox.pz = s.nz * w;
+		vox.px = p.x * w;
+		vox.py = p.y * w;
+		vox.pz = p.z * w;
 	}
 
 	solve(voxels, voxel_count, scale, options);
@@ -957,13 +964,13 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 	{
 		size_t count = result < max_triangle_count ? result : max_triangle_count;
 
-		Side* sides = allocator.allocate<Side>(voxel_count * 2);
+		Patch* patches = allocator.allocate<Patch>(voxel_count);
 
 		if (options & meshopt_RemeshSmooth)
-			smooth(destination, ids, sides, count, voxels, voxel_count, scale, offset, options);
+			smooth(destination, ids, patches, count, voxels, voxel_count, scale, offset, options);
 
 		if (options & meshopt_RemeshThicken)
-			thicken(destination, ids, sides, count, voxels, voxel_count, scale);
+			thicken(destination, ids, patches, count, voxels, voxel_count, scale);
 	}
 
 #if TRACE
