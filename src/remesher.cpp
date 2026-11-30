@@ -501,11 +501,8 @@ static void solidify(unsigned char* grid, const unsigned int* rowmap, unsigned i
 	}
 }
 
-static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int options)
+static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int options, float factor)
 {
-	// regularization factor is a tradeoff between solve stability/uniformity and adherence to the original surface
-	float factor = 3e-2f;
-
 	// cutoff is a squared distance in model space; sqrt(3)/scale is the voxel diagonal
 	float cutoff = 3.f / (scale * scale);
 	float rscale = 1.f / scale;
@@ -908,8 +905,9 @@ static void smooth(float* destination, const unsigned int* ids, Patch* patches, 
 		vox.pz = (vox.pz + (p.z * s - vox.pz) * p.w) * vox.w;
 	}
 
-	solve(voxels, voxel_count, scale, options);
+	solve(voxels, voxel_count, scale, options, /* factor= */ 5e-2f);
 
+	// copy voxel positions back to destination
 	for (size_t i = 0; i < count * 3; ++i)
 	{
 		const Voxel& vox = voxels[ids[i]];
@@ -989,7 +987,7 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 
 	// compute final voxel positions; each voxel has a single resulting position that will be emitted during polygonization
 	if (voxels)
-		solve(voxels, voxel_count, scale, options);
+		solve(voxels, voxel_count, scale, options, /* factor= */ 3e-2f);
 
 	// some processing modes require an explicit triangulation; this is purely internal, the output remains unindexed
 	unsigned int* ids = NULL;
@@ -1006,9 +1004,12 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 
 		Patch* patches = allocator.allocate<Patch>(voxel_count);
 
+		// update voxel and destination positions with smoothed versions; patches is used as scratch
 		if (options & meshopt_RemeshSmooth)
 			smooth(destination, ids, patches, count, voxels, voxel_count, scale, offset, options);
 
+		// update voxel and destination positions with thickened versions; patches is used as scratch
+		// note that after this, ids[] carry a per-corner side in the low bit, and some destination vertices are split and offset compared to the source voxel
 		if (options & meshopt_RemeshThicken)
 			thicken(destination, ids, patches, count, voxels, voxel_count, scale);
 	}
