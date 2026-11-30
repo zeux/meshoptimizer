@@ -821,6 +821,54 @@ static void thicken(float* destination, unsigned int* ids, Side* sides, size_t c
 	}
 }
 
+static void smooth(float* destination, const unsigned int* ids, Side* sides, size_t count, Voxel* voxels, size_t voxel_count, float scale, const float offset[3], unsigned int options)
+{
+	static const int next[5] = {1, 2, 0, 1, 2};
+
+	memset(sides, 0, voxel_count * sizeof(Side));
+
+	// average neighbor positions for each voxel
+	for (size_t i = 0; i < count; ++i)
+		for (int k = 0; k < 3; ++k)
+		{
+			Side& s = sides[ids[i * 3 + k]];
+			const Voxel& vn = voxels[ids[i * 3 + next[k]]];
+			const Voxel& vp = voxels[ids[i * 3 + next[k + 1]]];
+
+			s.nx += vn.px + vp.px;
+			s.ny += vn.py + vp.py;
+			s.nz += vn.pz + vp.pz;
+			s.h += 2;
+		}
+
+	// update voxel positions with the neighbor average
+	for (size_t i = 0; i < voxel_count; ++i)
+	{
+		Voxel& vox = voxels[i];
+		const Side& s = sides[i];
+
+		if (s.h == 0)
+			continue;
+
+		float w = vox.w / float(int(s.h));
+
+		vox.px = s.nx * w;
+		vox.py = s.ny * w;
+		vox.pz = s.nz * w;
+	}
+
+	solve(voxels, voxel_count, scale, options);
+
+	for (size_t i = 0; i < count * 3; ++i)
+	{
+		const Voxel& vox = voxels[ids[i]];
+
+		destination[i * 3 + 0] = vox.px + offset[0];
+		destination[i * 3 + 1] = vox.py + offset[1];
+		destination[i * 3 + 2] = vox.pz + offset[2];
+	}
+}
+
 } // namespace meshopt
 
 size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, int resolution, unsigned int options)
@@ -901,12 +949,17 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 	// output triangles from the voxel grid; if destination is NULL, this still counts the number of triangles that would be generated
 	size_t result = polygonize(destination, ids, max_triangle_count, grid, rowmap, voxels, resolution, scale, offset, options);
 
-	if (destination && (options & meshopt_RemeshThicken))
+	if (destination && (options & (meshopt_RemeshThicken | meshopt_RemeshSmooth)))
 	{
 		size_t count = result < max_triangle_count ? result : max_triangle_count;
 
 		Side* sides = allocator.allocate<Side>(voxel_count * 2);
-		thicken(destination, ids, sides, count, voxels, voxel_count, scale);
+
+		if (options & meshopt_RemeshSmooth)
+			smooth(destination, ids, sides, count, voxels, voxel_count, scale, offset, options);
+
+		if (options & meshopt_RemeshThicken)
+			thicken(destination, ids, sides, count, voxels, voxel_count, scale);
 	}
 
 #if TRACE
