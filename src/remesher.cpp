@@ -863,38 +863,33 @@ static void smooth(float* destination, const unsigned int* ids, Patch* patches, 
 		float l = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
 
 		p.x = p.y = p.z = 0.f;
-		p.w = l < p.w * 0.5f ? 0.f : l / p.w * 2.f - 1.f;
+		p.w = l < p.w * 0.5f ? 0.f : (l / p.w * 2.f - 1.f) / p.w; // normalized by neighbor count
 	}
 
-	// average neighbor positions for each voxel
+	// accumulate neighbor offsets for each voxel
 	for (size_t i = 0; i < count; ++i)
 		for (int k = 0; k < 3; ++k)
 		{
 			Patch& p = patches[ids[i * 3 + k]];
+			const Voxel& vc = voxels[ids[i * 3 + k]];
 			const Voxel& vn = voxels[ids[i * 3 + next[k]]];
 			const Voxel& vp = voxels[ids[i * 3 + next[k + 1]]];
 
-			p.x += vn.px + vp.px;
-			p.y += vn.py + vp.py;
-			p.z += vn.pz + vp.pz;
-			p.mask += 2; // reuse mask for neighbor count
+			p.x += (vn.px + vp.px) * 0.5f - vc.px;
+			p.y += (vn.py + vp.py) * 0.5f - vc.py;
+			p.z += (vn.pz + vp.pz) * 0.5f - vc.pz;
 		}
 
-	// update voxel positions with the neighbor average
+	// update voxel positions by moving them in the averaged direction towards neighbors
 	for (size_t i = 0; i < voxel_count; ++i)
 	{
 		Voxel& vox = voxels[i];
 		const Patch& p = patches[i];
 
-		if (p.mask == 0)
-			continue;
-
-		float s = 1.f / float(int(p.mask));
-
-		// use normal agreement (p.w) to interpolate between original position and averaged position
-		vox.px = (vox.px + (p.x * s - vox.px) * p.w) * vox.w;
-		vox.py = (vox.py + (p.y * s - vox.py) * p.w) * vox.w;
-		vox.pz = (vox.pz + (p.z * s - vox.pz) * p.w) * vox.w;
+		// note: solve expects positions to be weighted by w, so we need to reapply it
+		vox.px = (vox.px + p.x * p.w) * vox.w;
+		vox.py = (vox.py + p.y * p.w) * vox.w;
+		vox.pz = (vox.pz + p.z * p.w) * vox.w;
 	}
 
 	solve(voxels, voxel_count, scale, options, /* factor= */ 5e-2f);
