@@ -761,35 +761,28 @@ static void thicken(float* destination, unsigned int* ids, Patch* patches, size_
 
 		float nx = ey * fz - ez * fy, ny = ez * fx - ex * fz, nz = ex * fy - ey * fx;
 
-		Patch& pa = patches[a];
-		Patch& pb = patches[b];
-		Patch& pc = patches[c];
+		// accumulate triangle normals and classify corners into two sides
+		for (int k = 0; k < 3; ++k)
+		{
+			Patch& p = patches[ids[i * 3 + k]];
 
-		// each side is classified against the accumulated normal in the patch
-		ids[i * 3 + 0] = a * 2 + (nx * pa.x + ny * pa.y + nz * pa.z < 0.f);
-		ids[i * 3 + 1] = b * 2 + (nx * pb.x + ny * pb.y + nz * pb.z < 0.f);
-		ids[i * 3 + 2] = c * 2 + (nx * pc.x + ny * pc.y + nz * pc.z < 0.f);
+			// each side is classified against the accumulated normal in the patch
+			int side = nx * p.x + ny * p.y + nz * p.z < 0.f;
+			float sign = side ? -1.f : 1.f;
 
-		// accumulate normal for each side which will be used for displacement
-		int sa = (ids[i * 3 + 0] & 1) ? -1 : 1;
-		int sb = (ids[i * 3 + 1] & 1) ? -1 : 1;
-		int sc = (ids[i * 3 + 2] & 1) ? -1 : 1;
+			p.x += nx * sign, p.y += ny * sign, p.z += nz * sign;
+			p.mask |= 1u << side;
 
-		pa.x += nx * sa, pa.y += ny * sa, pa.z += nz * sa;
-		pb.x += nx * sb, pb.y += ny * sb, pb.z += nz * sb;
-		pc.x += nx * sc, pc.y += ny * sc, pc.z += nz * sc;
+			// corner ids use low bit to encode the side
+			ids[i * 3 + k] = ids[i * 3 + k] * 2 + side;
+		}
 
 		// accumulate hash for each side which will be used to validate edge pairing
 		unsigned int ha = hashEdge(ids[i * 3 + 0]), hb = hashEdge(ids[i * 3 + 1]), hc = hashEdge(ids[i * 3 + 2]);
 
-		pa.h[sa < 0] += hc - hb;
-		pb.h[sb < 0] += ha - hc;
-		pc.h[sc < 0] += hb - ha;
-
-		// also record sides for each patch
-		pa.mask |= 1u << (sa < 0);
-		pb.mask |= 1u << (sb < 0);
-		pc.mask |= 1u << (sc < 0);
+		patches[a].h[ids[i * 3 + 0] & 1] += hc - hb;
+		patches[b].h[ids[i * 3 + 1] & 1] += ha - hc;
+		patches[c].h[ids[i * 3 + 2] & 1] += hb - ha;
 	}
 
 	// compute final side displacements
@@ -824,11 +817,11 @@ static void thicken(float* destination, unsigned int* ids, Patch* patches, size_
 	for (size_t i = 0; i < count * 3; ++i)
 	{
 		const Patch& p = patches[ids[i] >> 1];
-		float d = (ids[i] & 1) ? -1.f : 1.f;
+		float sign = (ids[i] & 1) ? -1.f : 1.f;
 
-		destination[i * 3 + 0] += p.x * d;
-		destination[i * 3 + 1] += p.y * d;
-		destination[i * 3 + 2] += p.z * d;
+		destination[i * 3 + 0] += p.x * sign;
+		destination[i * 3 + 1] += p.y * sign;
+		destination[i * 3 + 2] += p.z * sign;
 	}
 }
 
