@@ -6,14 +6,6 @@
 #include <math.h>
 #include <string.h>
 
-#ifndef TRACE
-#define TRACE 0
-#endif
-
-#if TRACE
-#include <stdio.h>
-#endif
-
 // Note: this is only exposed for development purposes; do *not* use
 enum
 {
@@ -150,6 +142,8 @@ struct Voxel
 	float px, py, pz;
 	float w;
 
+	float nx, ny, nz;
+
 	// a00*x^2 + a11*y^2 + a22*z^2 + 2*a10*xy + 2*a20*xz + 2*a21*yz + 2*b0*x + 2*b1*y + 2*b2*z + c
 	float a00, a11, a22;
 	float a10, a20, a21;
@@ -162,6 +156,13 @@ static void voxelAccumulate(Voxel& vox, float px, float py, float pz, float w)
 	vox.py += py * w;
 	vox.pz += pz * w;
 	vox.w += w;
+}
+
+static void voxelAccumulateN(Voxel& vox, float nx, float ny, float nz, float w)
+{
+	vox.nx += nx * w;
+	vox.ny += ny * w;
+	vox.nz += nz * w;
 }
 
 static void voxelAccumulateQ(Voxel& vox, float a, float b, float c, float d, float w)
@@ -355,6 +356,9 @@ static void voxelize(unsigned char* grid, const unsigned int* rowmap, Voxel* vox
 
 					voxelAccumulate(vox, px, py, pz, weight);
 
+					if (options & meshopt_RemeshThicken)
+						voxelAccumulateN(vox, nx, ny, nz, weight);
+
 					if (options & meshopt_RemeshSolve)
 					{
 						float distance = nx * px + ny * py + nz * pz;
@@ -489,16 +493,11 @@ static void solidify(unsigned char* grid, const unsigned int* rowmap, unsigned i
 	}
 }
 
-static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int options)
+static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int options, float factor)
 {
-	// regularization factor is a tradeoff between solve stability/uniformity and adherence to the original surface
-	float factor = 3e-2f;
-
 	// cutoff is a squared distance in model space; sqrt(3)/scale is the voxel diagonal
 	float cutoff = 3.f / (scale * scale);
 	float rscale = 1.f / scale;
-
-	size_t solved = 0;
 
 	for (size_t i = 0; i < voxel_count; ++i)
 	{
@@ -528,8 +527,6 @@ static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int o
 					py = py < cy + rscale ? py : cy + rscale;
 					pz = sz > cz ? sz : cz;
 					pz = pz < cz + rscale ? pz : cz + rscale;
-
-					solved++;
 				}
 			}
 		}
@@ -545,16 +542,9 @@ static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int o
 		vox.py = py;
 		vox.pz = pz;
 	}
-
-	(void)solved;
-
-#if TRACE
-	if (options & meshopt_RemeshSolve)
-		printf("remesher: solved %zu/%zu voxels\n", solved, voxel_count);
-#endif
 }
 
-static void emitVertex(float* result, int x, int y, int z, int corner, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, const float offset[3])
+static unsigned int emitVertex(float* result, int x, int y, int z, int corner, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, const float offset[3])
 {
 	int ox = corner & 1, oy = (corner >> 1) & 1, oz = (corner >> 2) & 1;
 
@@ -567,6 +557,8 @@ static void emitVertex(float* result, int x, int y, int z, int corner, const uns
 	result[0] = vox.px + offset[0];
 	result[1] = vox.py + offset[1];
 	result[2] = vox.pz + offset[2];
+
+	return unsigned(&vox - voxels);
 }
 
 static bool octantDecider(int x, int y, int z, int cube, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution)
@@ -630,7 +622,7 @@ static bool quadricDecider(int x, int y, int z, int cube, const unsigned char* g
 	return error0 > sum.w * (0.1f * 0.1f * rscale * rscale) && error1 < error0 * (0.85f * 0.85f);
 }
 
-static size_t polygonize(float* destination, size_t max_triangle_count, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, float scale, const float offset[3], unsigned int options)
+static size_t polygonize(float* destination, unsigned int* ids, size_t max_triangle_count, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, float scale, const float offset[3], unsigned int options)
 {
 	size_t result = 0;
 	size_t slice = size_t(resolution) * size_t(resolution);
@@ -687,9 +679,16 @@ static size_t polygonize(float* destination, size_t max_triangle_count, const un
 					{
 						unsigned short tri = tris[i];
 
-						emitVertex(&destination[result * 9 + 0], x, y, z, (tri >> 8) & 0xf, grid, rowmap, voxels, resolution, offset);
-						emitVertex(&destination[result * 9 + 3], x, y, z, (tri >> 4) & 0xf, grid, rowmap, voxels, resolution, offset);
-						emitVertex(&destination[result * 9 + 6], x, y, z, (tri >> 0) & 0xf, grid, rowmap, voxels, resolution, offset);
+						unsigned int a = emitVertex(&destination[result * 9 + 0], x, y, z, (tri >> 8) & 0xf, grid, rowmap, voxels, resolution, offset);
+						unsigned int b = emitVertex(&destination[result * 9 + 3], x, y, z, (tri >> 4) & 0xf, grid, rowmap, voxels, resolution, offset);
+						unsigned int c = emitVertex(&destination[result * 9 + 6], x, y, z, (tri >> 0) & 0xf, grid, rowmap, voxels, resolution, offset);
+
+						if (ids)
+						{
+							ids[result * 3 + 0] = a;
+							ids[result * 3 + 1] = b;
+							ids[result * 3 + 2] = c;
+						}
 					}
 
 					result++;
@@ -698,6 +697,196 @@ static size_t polygonize(float* destination, size_t max_triangle_count, const un
 		}
 
 	return result;
+}
+
+struct Patch
+{
+	float x, y, z;
+	float w;
+
+	unsigned int h[2];
+	unsigned int mask;
+};
+
+static unsigned int hashEdge(unsigned int h)
+{
+	// MurmurHash2 finalizer with an extra pre-multiplication as the input is a small integer
+	h *= 0x5bd1e995;
+	h ^= h >> 13;
+	h *= 0x5bd1e995;
+	h ^= h >> 15;
+
+	return h;
+}
+
+static void thicken(float* destination, unsigned int* ids, Patch* patches, size_t count, const Voxel* voxels, size_t voxel_count, float scale)
+{
+	memset(patches, 0, voxel_count * sizeof(Patch));
+
+	// classify sides: remap ids[] to 2*v+s where s is 0/1 for each corner
+	// note that the sides may not be consistent across the neighbors; a separate pass has to validate the assignments
+	for (size_t i = 0; i < count; ++i)
+	{
+		unsigned int a = ids[i * 3 + 0], b = ids[i * 3 + 1], c = ids[i * 3 + 2];
+		assert(a < voxel_count && b < voxel_count && c < voxel_count);
+
+		const Voxel& va = voxels[a];
+		const Voxel& vb = voxels[b];
+		const Voxel& vc = voxels[c];
+
+		// compute output triangle normal
+		float ex = vb.px - va.px, ey = vb.py - va.py, ez = vb.pz - va.pz;
+		float fx = vc.px - va.px, fy = vc.py - va.py, fz = vc.pz - va.pz;
+
+		float nx = ey * fz - ez * fy, ny = ez * fx - ex * fz, nz = ex * fy - ey * fx;
+
+		// accumulate triangle normals and classify corners into two sides
+		for (int k = 0; k < 3; ++k)
+		{
+			Patch& p = patches[ids[i * 3 + k]];
+
+			// each side is classified against the accumulated normal in the patch
+			int side = nx * p.x + ny * p.y + nz * p.z < 0.f;
+			float sign = side ? -1.f : 1.f;
+
+			p.x += nx * sign, p.y += ny * sign, p.z += nz * sign;
+			p.mask |= 1u << side;
+
+			// corner ids use low bit to encode the side
+			ids[i * 3 + k] = ids[i * 3 + k] * 2 + side;
+		}
+
+		// accumulate hash for each side which will be used to validate edge pairing
+		unsigned int ha = hashEdge(ids[i * 3 + 0]), hb = hashEdge(ids[i * 3 + 1]), hc = hashEdge(ids[i * 3 + 2]);
+
+		patches[a].h[ids[i * 3 + 0] & 1] += hc - hb;
+		patches[b].h[ids[i * 3 + 1] & 1] += ha - hc;
+		patches[c].h[ids[i * 3 + 2] & 1] += hb - ha;
+	}
+
+	// compute final side displacements
+	float displacement = 0.15f / scale;
+
+	for (size_t i = 0; i < voxel_count; ++i)
+	{
+		const Voxel& vox = voxels[i];
+		Patch& p = patches[i];
+
+		if (!p.mask)
+			continue;
+
+		float l = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
+		float dn = p.x * vox.nx + p.y * vox.ny + p.z * vox.nz;
+
+		// only split a double-sided vertex if adjacent triangles are classified into two properly paired sets
+		bool move = p.mask != 3 || (p.h[0] | p.h[1]) == 0;
+		float d = move && l > 0.f ? displacement / l : 0.f;
+
+		p.x *= d, p.y *= d, p.z *= d;
+		p.mask |= (dn < 0.f) << 2; // record displacement alignment to only move one side below
+	}
+
+	// adjust all vertex positions based on corner ids
+	for (size_t i = 0; i < count * 3; ++i)
+	{
+		const Patch& p = patches[ids[i] >> 1];
+
+		// only move the side where displacement is not aligned with the source normal: +1 for side 0, -1 for side 1, 0 if the move is blocked
+		// this avoids expanding the boundary for single-sided vertices, and keeps the sheets with mixed classification flat
+		float move = float(int(p.mask >> 2) - int(ids[i] & 1));
+
+		destination[i * 3 + 0] += p.x * move;
+		destination[i * 3 + 1] += p.y * move;
+		destination[i * 3 + 2] += p.z * move;
+	}
+}
+
+static void smooth(float* destination, const unsigned int* ids, Patch* patches, size_t count, Voxel* voxels, size_t voxel_count, float scale, const float offset[3], unsigned int options)
+{
+	static const int next[5] = {1, 2, 0, 1, 2};
+
+	memset(patches, 0, voxel_count * sizeof(Patch));
+
+	// average triangle normals for each voxel; we need this to reduce or disable smoothing for creases/rims
+	for (size_t i = 0; i < count; ++i)
+	{
+		unsigned int a = ids[i * 3 + 0], b = ids[i * 3 + 1], c = ids[i * 3 + 2];
+		assert(a < voxel_count && b < voxel_count && c < voxel_count);
+
+		const Voxel& va = voxels[a];
+		const Voxel& vb = voxels[b];
+		const Voxel& vc = voxels[c];
+
+		// compute output triangle normal
+		float ex = vb.px - va.px, ey = vb.py - va.py, ez = vb.pz - va.pz;
+		float fx = vc.px - va.px, fy = vc.py - va.py, fz = vc.pz - va.pz;
+
+		float nx = ey * fz - ez * fy, ny = ez * fx - ex * fz, nz = ex * fy - ey * fx;
+		float nl = sqrtf(nx * nx + ny * ny + nz * nz);
+		float ns = nl > 0.f ? 1.f / nl : 0.f;
+
+		for (int k = 0; k < 3; ++k)
+		{
+			Patch& p = patches[ids[i * 3 + k]];
+
+			p.x += nx * ns;
+			p.y += ny * ns;
+			p.z += nz * ns;
+			p.w += 1.f;
+		}
+	}
+
+	// compute normal agreement; for flat regions we'd expect the length of accumulated normal to be close to ~w
+	for (size_t i = 0; i < voxel_count; ++i)
+	{
+		Patch& p = patches[i];
+
+		if (p.w == 0.f)
+			continue;
+
+		float l = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
+
+		p.x = p.y = p.z = 0.f;
+		p.w = l < p.w * 0.5f ? 0.f : (l / p.w * 2.f - 1.f) / p.w; // normalized by neighbor count
+	}
+
+	// accumulate neighbor offsets for each voxel
+	for (size_t i = 0; i < count; ++i)
+		for (int k = 0; k < 3; ++k)
+		{
+			Patch& p = patches[ids[i * 3 + k]];
+			const Voxel& vc = voxels[ids[i * 3 + k]];
+			const Voxel& vn = voxels[ids[i * 3 + next[k]]];
+			const Voxel& vp = voxels[ids[i * 3 + next[k + 1]]];
+
+			p.x += (vn.px + vp.px) * 0.5f - vc.px;
+			p.y += (vn.py + vp.py) * 0.5f - vc.py;
+			p.z += (vn.pz + vp.pz) * 0.5f - vc.pz;
+		}
+
+	// update voxel positions by moving them in the averaged direction towards neighbors
+	for (size_t i = 0; i < voxel_count; ++i)
+	{
+		Voxel& vox = voxels[i];
+		const Patch& p = patches[i];
+
+		// note: solve expects positions to be weighted by w, so we need to reapply it
+		vox.px = (vox.px + p.x * p.w) * vox.w;
+		vox.py = (vox.py + p.y * p.w) * vox.w;
+		vox.pz = (vox.pz + p.z * p.w) * vox.w;
+	}
+
+	solve(voxels, voxel_count, scale, options, /* factor= */ 5e-2f);
+
+	// copy voxel positions back to destination
+	for (size_t i = 0; i < count * 3; ++i)
+	{
+		const Voxel& vox = voxels[ids[i]];
+
+		destination[i * 3 + 0] = vox.px + offset[0];
+		destination[i * 3 + 1] = vox.py + offset[1];
+		destination[i * 3 + 2] = vox.pz + offset[2];
+	}
 }
 
 } // namespace meshopt
@@ -728,10 +917,6 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 	unsigned int* rowmap = allocator.allocate<unsigned int>(size_t(resolution) * size_t(resolution));
 	size_t voxel_count = rowpack(grid, rowmap, resolution);
 
-#if TRACE
-	printf("remesher: %zu voxels occupied\n", voxel_count);
-#endif
-
 	// allocate additional voxel data for each occupied voxel; this can be filled in the second pass to compute positions
 	// note that we only do this if we need to compute output triangles; counting runs skip it for performance
 	Voxel* voxels = NULL;
@@ -750,17 +935,6 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 		unsigned char* queued = allocator.allocate<unsigned char>(size_t(resolution) * size_t(resolution));
 
 		solidify(grid, rowmap, worklist, queued, resolution);
-
-#if TRACE
-		size_t inside_count = 0, occupied_count = 0;
-		for (size_t i = 0; i < size_t(resolution) * size_t(resolution) * size_t(resolution); ++i)
-		{
-			inside_count += (grid[i] == 0xff);
-			occupied_count += (grid[i] != 0 && grid[i] != 0xff);
-		}
-
-		printf("remesher: %zu voxels occupied, %zu voxels inside\n", occupied_count, inside_count);
-#endif
 	}
 
 	// accumulate voxel positions: in the second pass, this computes enough data in each voxel to calculate positions
@@ -769,14 +943,32 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 
 	// compute final voxel positions; each voxel has a single resulting position that will be emitted during polygonization
 	if (voxels)
-		solve(voxels, voxel_count, scale, options);
+		solve(voxels, voxel_count, scale, options, /* factor= */ 3e-2f);
+
+	// some processing modes require an explicit triangulation; this is purely internal, the output remains unindexed
+	unsigned int* ids = NULL;
+
+	if (destination && (options & (meshopt_RemeshSmooth | meshopt_RemeshThicken)))
+		ids = allocator.allocate<unsigned int>(max_triangle_count * 3);
 
 	// output triangles from the voxel grid; if destination is NULL, this still counts the number of triangles that would be generated
-	size_t result = polygonize(destination, max_triangle_count, grid, rowmap, voxels, resolution, scale, offset, options);
+	size_t result = polygonize(destination, ids, max_triangle_count, grid, rowmap, voxels, resolution, scale, offset, options);
 
-#if TRACE
-	printf("remesher: %zu triangles (%zu capacity)\n", result, max_triangle_count);
-#endif
+	if (destination && (options & (meshopt_RemeshThicken | meshopt_RemeshSmooth)))
+	{
+		size_t count = result < max_triangle_count ? result : max_triangle_count;
+
+		Patch* patches = allocator.allocate<Patch>(voxel_count);
+
+		// update voxel and destination positions with smoothed versions; patches is used as scratch
+		if (options & meshopt_RemeshSmooth)
+			smooth(destination, ids, patches, count, voxels, voxel_count, scale, offset, options);
+
+		// update destination positions with thickened versions; patches is used as scratch
+		// note that after this, ids[] carry a per-corner side in the low bit, and some destination vertices are split and offset compared to the source voxel
+		if (options & meshopt_RemeshThicken)
+			thicken(destination, ids, patches, count, voxels, voxel_count, scale);
+	}
 
 	return result;
 }

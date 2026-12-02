@@ -721,14 +721,16 @@ new_positions.resize(meshopt_optimizeVertexFetch(&new_positions[0], &new_indices
 
 If normals are needed in this workflow, it's recommended to generate them after simplification so that the simplifier is not restricted by the normal splits. Compared to simplifying the original mesh, remeshing also avoids the topological restrictions: the output of the remesher is closed, with every edge matched by an opposite edge, and with an unlimited `target_error` the simplifier should be able to reach an arbitrarily low target.
 
-The remesher uses a voxel-based algorithm; features closer than a voxel may get merged, and gaps smaller than a voxel may be closed. Notably, features that are thinner than a voxel but are large, such as a cape or a wing, will still be preserved unlike traditional distance field based methods; the output may be infinitely thin and double-sided, and may require backface culling to render correctly. Features that are thin in two dimensions, such as wires or strands, may disappear.
+The remesher uses a voxel-based algorithm; features closer than a voxel may get merged, and gaps smaller than a voxel may be closed. Notably, features that are thinner than a voxel but are large, such as a cape or a wing, will still be preserved unlike traditional distance field based methods; the output may be infinitely thin and double-sided, and may require backface culling to render correctly (`meshopt_RemeshThicken` attempts to expand double-sided surfaces with a finite thickness). Features that are thin in two dimensions, such as wires or strands, may disappear.
 
 To customize the behavior, additional options can be passed via `options` bitmask that adjust the behavior of the remesher:
 
 - `meshopt_RemeshShell` produces a two-sided shell that wraps around surfaces of the original mesh, instead of a solid mesh. By default, remesher will fill the closed interior, and geometry inside other geometry will be removed. This option is generally not recommended as it can double the number of triangles, and may produce self-intersecting geometry.
 - `meshopt_RemeshSolve` computes optimal output positions that approximate the original surface as closely as possible. This option is recommended unless more regular output is desired.
+- `meshopt_RemeshSmooth` smooths output positions, adhering to the original surface if solving is enabled.
+- `meshopt_RemeshThicken` thickens thin surfaces, producing unique vertex positions for each side.
 
-> This feature is still experimental and is subject to change; API may be changed in future releases, and behavior may be improved. Additional features, such as thickening thin features, may be exposed through extra options in the future.
+> This feature is still experimental and is subject to change; API may be changed in future releases, and behavior may be improved.
 
 ## Efficiency analyzers
 

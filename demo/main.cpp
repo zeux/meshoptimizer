@@ -1929,6 +1929,8 @@ void process(const char* path)
 
 	remesh(mesh, 128);
 	remesh(mesh, 128, meshopt_RemeshSolve);
+	remesh(mesh, 128, meshopt_RemeshSolve | meshopt_RemeshSmooth);
+	remesh(mesh, 128, meshopt_RemeshSolve | meshopt_RemeshThicken);
 
 	if (path)
 		processDeinterleaved(path);
