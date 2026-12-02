@@ -682,15 +682,28 @@ static void decodeFilterOctSimd16(short* data, size_t count)
 static void decodeFilterQuatSimd(short* data, size_t count)
 {
 	const float scale = 32767.f / sqrtf(2.f);
+#if defined(__aarch64__) || defined(_M_ARM64) || defined(_M_ARM64EC)
+	const uint8x16_t base_idx = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+	const uint8x16_t bcast01 = {0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4};
+	const uint8x16_t bcast23 = {8, 8, 8, 8, 8, 8, 8, 8, 12, 12, 12, 12, 12, 12, 12, 12};
+	const uint8x16_t mask7 = vdupq_n_u8(7);
+#endif
 
 	for (size_t i = 0; i < count; i += 4)
 	{
+#if defined(__aarch64__) || defined(_M_ARM64) || defined(_M_ARM64EC)
+		// gather both x/y and z/c 16-bit pairs in each 32-bit lane
+		int32x4x2_t q4 = vld2q_s32(reinterpret_cast<int32_t*>(&data[i * 4]));
+		int32x4_t q4_xy = q4.val[0];
+		int32x4_t q4_zc = q4.val[1];
+#else
 		int32x4_t q4_0 = vld1q_s32(reinterpret_cast<int32_t*>(&data[(i + 0) * 4]));
 		int32x4_t q4_1 = vld1q_s32(reinterpret_cast<int32_t*>(&data[(i + 2) * 4]));
 
 		// gather both x/y 16-bit pairs in each 32-bit lane
 		int32x4_t q4_xy = vuzpq_s32(q4_0, q4_1).val[0];
 		int32x4_t q4_zc = vuzpq_s32(q4_0, q4_1).val[1];
+#endif
 
 		// sign-extends each of x,y in [x y] with arithmetic shifts
 		int32x4_t xf = vshrq_n_s32(vshlq_n_s32(q4_xy, 16), 16);
@@ -730,6 +743,18 @@ static void decodeFilterQuatSimd(short* data, size_t count)
 		int32x4_t wyr = vsliq_n_s32(wr, yr, 16);
 
 		// pack x/y/z/w using 16-bit unpacks; we pack wxyz by default (for qc=0)
+#if defined(__aarch64__) || defined(_M_ARM64) || defined(_M_ARM64EC)
+		uint8x16_t res_0 = vreinterpretq_u8_s16(vzipq_s16(vreinterpretq_s16_s32(wyr), vreinterpretq_s16_s32(xzr)).val[0]);
+		uint8x16_t res_1 = vreinterpretq_u8_s16(vzipq_s16(vreinterpretq_s16_s32(wyr), vreinterpretq_s16_s32(xzr)).val[1]);
+
+		// rotate each 64-bit quaternion left by (qc & 3) * 16 bits in-register via byte table lookup
+		uint8x16_t rot = vreinterpretq_u8_s32(vshlq_n_s32(vandq_s32(cf, vdupq_n_s32(3)), 1));
+		uint8x16_t shuf_0 = vbslq_u8(mask7, vsubq_u8(base_idx, vqtbl1q_u8(rot, bcast01)), base_idx);
+		uint8x16_t shuf_1 = vbslq_u8(mask7, vsubq_u8(base_idx, vqtbl1q_u8(rot, bcast23)), base_idx);
+
+		vst1q_u8(reinterpret_cast<uint8_t*>(&data[(i + 0) * 4]), vqtbl1q_u8(res_0, shuf_0));
+		vst1q_u8(reinterpret_cast<uint8_t*>(&data[(i + 2) * 4]), vqtbl1q_u8(res_1, shuf_1));
+#else
 		uint64x2_t res_0 = vreinterpretq_u64_s16(vzipq_s16(vreinterpretq_s16_s32(wyr), vreinterpretq_s16_s32(xzr)).val[0]);
 		uint64x2_t res_1 = vreinterpretq_u64_s16(vzipq_s16(vreinterpretq_s16_s32(wyr), vreinterpretq_s16_s32(xzr)).val[1]);
 
@@ -746,6 +771,7 @@ static void decodeFilterQuatSimd(short* data, size_t count)
 		out[1] = rotateleft64(res[1], data[(i + 1) * 4 + 3] << 4);
 		out[2] = rotateleft64(res[2], data[(i + 2) * 4 + 3] << 4);
 		out[3] = rotateleft64(res[3], data[(i + 3) * 4 + 3] << 4);
+#endif
 	}
 }
 
@@ -779,13 +805,11 @@ static void decodeFilterColorSimd8(unsigned char* data, size_t count)
 		int32x4_t yf = vandq_s32(c4, vdupq_n_s32(0xff));
 		int32x4_t cof = vshrq_n_s32(vshlq_n_s32(c4, 16), 24);
 		int32x4_t cgf = vshrq_n_s32(vshlq_n_s32(c4, 8), 24);
-		int32x4_t af = vreinterpretq_s32_u32(vshrq_n_u32(vreinterpretq_u32_s32(c4), 24));
+		uint32x4_t afu = vshrq_n_u32(vreinterpretq_u32_s32(c4), 24);
+		int32x4_t af = vreinterpretq_s32_u32(afu);
 
 		// recover scale from alpha high bit
-		int32x4_t as = af;
-		as = vorrq_s32(as, vshrq_n_s32(as, 1));
-		as = vorrq_s32(as, vshrq_n_s32(as, 2));
-		as = vorrq_s32(as, vshrq_n_s32(as, 4));
+		int32x4_t as = vreinterpretq_s32_u32(vshlq_u32(vdupq_n_u32(0xffffffffu), vnegq_s32(vreinterpretq_s32_u32(vclzq_u32(afu)))));
 
 		// expand alpha by one bit to match other components
 		af = vorrq_s32(vandq_s32(vshlq_n_s32(af, 1), as), vandq_s32(af, vdupq_n_s32(1)));
@@ -829,14 +853,11 @@ static void decodeFilterColorSimd16(unsigned short* data, size_t count)
 		int32x4_t yf = vandq_s32(c4_yco, vdupq_n_s32(0xffff));
 		int32x4_t cof = vshrq_n_s32(c4_yco, 16);
 		int32x4_t cgf = vshrq_n_s32(vshlq_n_s32(c4_cga, 16), 16);
-		int32x4_t af = vreinterpretq_s32_u32(vshrq_n_u32(vreinterpretq_u32_s32(c4_cga), 16));
+		uint32x4_t afu = vshrq_n_u32(vreinterpretq_u32_s32(c4_cga), 16);
+		int32x4_t af = vreinterpretq_s32_u32(afu);
 
 		// recover scale from alpha high bit
-		int32x4_t as = af;
-		as = vorrq_s32(as, vshrq_n_s32(as, 1));
-		as = vorrq_s32(as, vshrq_n_s32(as, 2));
-		as = vorrq_s32(as, vshrq_n_s32(as, 4));
-		as = vorrq_s32(as, vshrq_n_s32(as, 8));
+		int32x4_t as = vreinterpretq_s32_u32(vshlq_u32(vdupq_n_u32(0xffffffffu), vnegq_s32(vreinterpretq_s32_u32(vclzq_u32(afu)))));
 
 		// expand alpha by one bit to match other components
 		af = vorrq_s32(vandq_s32(vshlq_n_s32(af, 1), as), vandq_s32(af, vdupq_n_s32(1)));
