@@ -784,7 +784,7 @@ static void thicken(float* destination, unsigned int* ids, Patch* patches, size_
 	}
 
 	// compute final side displacements
-	float displacement = 0.1f / scale;
+	float displacement = 0.15f / scale;
 
 	for (size_t i = 0; i < voxel_count; ++i)
 	{
@@ -797,23 +797,26 @@ static void thicken(float* destination, unsigned int* ids, Patch* patches, size_
 		float l = sqrtf(p.x * p.x + p.y * p.y + p.z * p.z);
 		float dn = p.x * vox.nx + p.y * vox.ny + p.z * vox.nz;
 
-		// double-sided classification: only split vertex if adjacent triangles are classified into two properly paired sets
-		// single-sided classification: only move vertex if normal is not aligned with source normal to avoid expanding the boundary
-		bool move = (p.mask == 3) ? (p.h[0] | p.h[1]) == 0 : (p.mask == 1 ? dn : -dn) < 0.f;
+		// only split a double-sided vertex if adjacent triangles are classified into two properly paired sets
+		bool move = p.mask != 3 || (p.h[0] | p.h[1]) == 0;
 		float d = move && l > 0.f ? displacement / l : 0.f;
 
 		p.x *= d, p.y *= d, p.z *= d;
+		p.mask |= (dn < 0.f) << 2; // record displacement alignment to only move one side below
 	}
 
 	// adjust all vertex positions based on corner ids
 	for (size_t i = 0; i < count * 3; ++i)
 	{
 		const Patch& p = patches[ids[i] >> 1];
-		float sign = (ids[i] & 1) ? -1.f : 1.f;
 
-		destination[i * 3 + 0] += p.x * sign;
-		destination[i * 3 + 1] += p.y * sign;
-		destination[i * 3 + 2] += p.z * sign;
+		// only move the side where displacement is not aligned with the source normal: +1 for side 0, -1 for side 1, 0 if the move is blocked
+		// this avoids expanding the boundary for single-sided vertices, and keeps the sheets with mixed classification flat
+		float move = float(int(p.mask >> 2) - int(ids[i] & 1));
+
+		destination[i * 3 + 0] += p.x * move;
+		destination[i * 3 + 1] += p.y * move;
+		destination[i * 3 + 2] += p.z * move;
 	}
 }
 
