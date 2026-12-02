@@ -6,14 +6,6 @@
 #include <math.h>
 #include <string.h>
 
-#ifndef TRACE
-#define TRACE 0
-#endif
-
-#if TRACE
-#include <stdio.h>
-#endif
-
 // Note: this is only exposed for development purposes; do *not* use
 enum
 {
@@ -507,8 +499,6 @@ static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int o
 	float cutoff = 3.f / (scale * scale);
 	float rscale = 1.f / scale;
 
-	size_t solved = 0;
-
 	for (size_t i = 0; i < voxel_count; ++i)
 	{
 		Voxel& vox = voxels[i];
@@ -537,8 +527,6 @@ static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int o
 					py = py < cy + rscale ? py : cy + rscale;
 					pz = sz > cz ? sz : cz;
 					pz = pz < cz + rscale ? pz : cz + rscale;
-
-					solved++;
 				}
 			}
 		}
@@ -554,13 +542,6 @@ static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int o
 		vox.py = py;
 		vox.pz = pz;
 	}
-
-	(void)solved;
-
-#if TRACE
-	if (options & meshopt_RemeshSolve)
-		printf("remesher: solved %zu/%zu voxels\n", solved, voxel_count);
-#endif
 }
 
 static unsigned int emitVertex(float* result, int x, int y, int z, int corner, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, const float offset[3])
@@ -936,10 +917,6 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 	unsigned int* rowmap = allocator.allocate<unsigned int>(size_t(resolution) * size_t(resolution));
 	size_t voxel_count = rowpack(grid, rowmap, resolution);
 
-#if TRACE
-	printf("remesher: %zu voxels occupied\n", voxel_count);
-#endif
-
 	// allocate additional voxel data for each occupied voxel; this can be filled in the second pass to compute positions
 	// note that we only do this if we need to compute output triangles; counting runs skip it for performance
 	Voxel* voxels = NULL;
@@ -958,17 +935,6 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 		unsigned char* queued = allocator.allocate<unsigned char>(size_t(resolution) * size_t(resolution));
 
 		solidify(grid, rowmap, worklist, queued, resolution);
-
-#if TRACE
-		size_t inside_count = 0, occupied_count = 0;
-		for (size_t i = 0; i < size_t(resolution) * size_t(resolution) * size_t(resolution); ++i)
-		{
-			inside_count += (grid[i] == 0xff);
-			occupied_count += (grid[i] != 0 && grid[i] != 0xff);
-		}
-
-		printf("remesher: %zu voxels occupied, %zu voxels inside\n", occupied_count, inside_count);
-#endif
 	}
 
 	// accumulate voxel positions: in the second pass, this computes enough data in each voxel to calculate positions
@@ -998,15 +964,11 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 		if (options & meshopt_RemeshSmooth)
 			smooth(destination, ids, patches, count, voxels, voxel_count, scale, offset, options);
 
-		// update voxel and destination positions with thickened versions; patches is used as scratch
+		// update destination positions with thickened versions; patches is used as scratch
 		// note that after this, ids[] carry a per-corner side in the low bit, and some destination vertices are split and offset compared to the source voxel
 		if (options & meshopt_RemeshThicken)
 			thicken(destination, ids, patches, count, voxels, voxel_count, scale);
 	}
-
-#if TRACE
-	printf("remesher: %zu triangles (%zu capacity)\n", result, max_triangle_count);
-#endif
 
 	return result;
 }
