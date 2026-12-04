@@ -378,7 +378,7 @@ static int decodeMeshlet(void* vertices, void* triangles, const unsigned char* c
 
 #if defined(SIMD_SSE) || defined(SIMD_NEON)
 // SIMD state is stored in a single 16b register as follows:
-// 0..5: 6 next extra bytes
+// 0..5: 6 next extra bytes (for NEON this is part of the second register)
 // 6..14: 9 bytes = 3 triangles worth of index data
 // 15: 'next' byte
 
@@ -397,7 +397,7 @@ static unsigned char kDecodeTableLength[256];
 static bool decodeBuildTables()
 {
 #define NEXT(var, ec) \
-	shuf[var] = (ec) ? (unsigned char)extra : 15; \
+	shuf[var] = (ec) ? (unsigned char)(extra + 16) : 15; /* +16 is used for NEON wide table lookup */ \
 	next[var] = (ec) ? 0 : (unsigned char)nextoff; \
 	extra += (ec), nextoff += 1 - (ec)
 
@@ -566,11 +566,11 @@ inline uint8x16_t decodeTriangleGroup(uint8x16_t state, unsigned char code, cons
 	uint8x16_t shuf = vld1q_u8(kDecodeTableMasks[code]);
 	uint8x16_t next = vextq_u8(vdupq_n_u8(0), shuf, 6);
 
-	// patch first 6 bytes with current extra and roll state forward
+	// roll state forward based on current state and extra; for NEON, the table is constructed to select extra bytes from the second register
 	uint8x8_t extl = vld1_u8(extra);
 	uint8x16_t ext = vcombine_u8(extl, vdup_n_u8(0));
-	state = vbslq_u8(vcombine_u8(vcreate_u8(0xffffffffffffull), vdup_n_u8(0)), ext, state);
-	state = vaddq_u8(vqtbl1q_u8(state, shuf), next);
+	uint8x16x2_t stateext = {{state, ext}};
+	state = vaddq_u8(vqtbl2q_u8(stateext, shuf), next);
 
 	extra += kDecodeTableExtra[code];
 
