@@ -951,17 +951,13 @@ static void decodeFilterOctSimd16(short* data, size_t count)
 		v128_t yr = wasm_f32x4_add(wasm_f32x4_mul(y, s), fsnap);
 		v128_t zr = wasm_f32x4_add(wasm_f32x4_mul(z, s), fsnap);
 
-		// mix x/z and y/0 to make 16-bit unpack easier
+		// mix x/z and y/w to make 16-bit unpack easier; w is in high 16 bits of z4
 		v128_t xzr = wasm_v128_or(wasm_v128_and(xr, wasm_i32x4_splat(0xffff)), wasm_i32x4_shl(zr, 16));
-		v128_t y0r = wasm_v128_and(yr, wasm_i32x4_splat(0xffff));
+		v128_t ywr = wasm_v128_bitselect(yr, z4, wasm_i32x4_splat(0xffff));
 
-		// pack x/y/z using 16-bit unpacks; note that this has 0 where we should have .w
-		v128_t res_0 = wasmx_unpacklo_v16x8(xzr, y0r);
-		v128_t res_1 = wasmx_unpackhi_v16x8(xzr, y0r);
-
-		// patch in .w
-		res_0 = wasm_v128_or(res_0, wasm_v128_and(n4_0, wasm_i64x2_splat(0xffff000000000000)));
-		res_1 = wasm_v128_or(res_1, wasm_v128_and(n4_1, wasm_i64x2_splat(0xffff000000000000)));
+		// pack x/y/z/w using 16-bit unpacks
+		v128_t res_0 = wasmx_unpacklo_v16x8(xzr, ywr);
+		v128_t res_1 = wasmx_unpackhi_v16x8(xzr, ywr);
 
 		wasm_v128_store(&data[(i + 0) * 4], res_0);
 		wasm_v128_store(&data[(i + 2) * 4], res_1);
