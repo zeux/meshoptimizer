@@ -782,13 +782,10 @@ static void decodeFilterColorSimd8(unsigned char* data, size_t count)
 		int32x4_t af = vreinterpretq_s32_u32(vshrq_n_u32(vreinterpretq_u32_s32(c4), 24));
 
 		// recover scale from alpha high bit
-		int32x4_t as = af;
-		as = vorrq_s32(as, vshrq_n_s32(as, 1));
-		as = vorrq_s32(as, vshrq_n_s32(as, 2));
-		as = vorrq_s32(as, vshrq_n_s32(as, 4));
+		int32x4_t as = vreinterpretq_s32_u32(vshlq_u32(vdupq_n_u32(~0u), vnegq_s32(vclzq_s32(af))));
 
-		// expand alpha by one bit to match other components
-		af = vorrq_s32(vandq_s32(vshlq_n_s32(af, 1), as), vandq_s32(af, vdupq_n_s32(1)));
+		// expand alpha by one bit to match other components, replicating bottom bit
+		af = vandq_s32(vsliq_n_s32(af, af, 1), as);
 
 		// compute scaling factor
 		float32x4_t ss = vmulq_f32(vdupq_n_f32(255.f), vrecpeq_f32(vcvtq_f32_s32(as)));
@@ -832,14 +829,10 @@ static void decodeFilterColorSimd16(unsigned short* data, size_t count)
 		int32x4_t af = vreinterpretq_s32_u32(vshrq_n_u32(vreinterpretq_u32_s32(c4_cga), 16));
 
 		// recover scale from alpha high bit
-		int32x4_t as = af;
-		as = vorrq_s32(as, vshrq_n_s32(as, 1));
-		as = vorrq_s32(as, vshrq_n_s32(as, 2));
-		as = vorrq_s32(as, vshrq_n_s32(as, 4));
-		as = vorrq_s32(as, vshrq_n_s32(as, 8));
+		int32x4_t as = vreinterpretq_s32_u32(vshlq_u32(vdupq_n_u32(~0u), vnegq_s32(vclzq_s32(af))));
 
-		// expand alpha by one bit to match other components
-		af = vorrq_s32(vandq_s32(vshlq_n_s32(af, 1), as), vandq_s32(af, vdupq_n_s32(1)));
+		// expand alpha by one bit to match other components, replicating bottom bit
+		af = vandq_s32(vsliq_n_s32(af, af, 1), as);
 
 		// compute scaling factor
 		float32x4_t ss = vdivq_f32(vdupq_n_f32(65535.f), vcvtq_f32_s32(as));
