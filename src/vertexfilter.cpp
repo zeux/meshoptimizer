@@ -338,18 +338,13 @@ static void decodeFilterOctSimd16(short* data, size_t count)
 		__m128i yr = _mm_cvtps_epi32(_mm_mul_ps(y, s));
 		__m128i zr = _mm_cvtps_epi32(_mm_mul_ps(z, s));
 
-		// mix x/z and y/0 to make 16-bit unpack easier
+		// mix x/z and y/w to make 16-bit unpack easier; w is in high 16 bits of z4
 		__m128i xzr = _mm_or_si128(_mm_and_si128(xr, _mm_set1_epi32(0xffff)), _mm_slli_epi32(zr, 16));
-		__m128i y0r = _mm_and_si128(yr, _mm_set1_epi32(0xffff));
+		__m128i ywr = _mm_or_si128(_mm_and_si128(yr, _mm_set1_epi32(0xffff)), _mm_andnot_si128(_mm_set1_epi32(0xffff), z4));
 
-		// pack x/y/z using 16-bit unpacks; note that this has 0 where we should have .w
-		__m128i res_0 = _mm_unpacklo_epi16(xzr, y0r);
-		__m128i res_1 = _mm_unpackhi_epi16(xzr, y0r);
-
-		// patch in .w
-		__m128i maskw = _mm_set_epi32(0xffff0000, 0, 0xffff0000, 0);
-		res_0 = _mm_or_si128(res_0, _mm_and_si128(_mm_castps_si128(n4_0), maskw));
-		res_1 = _mm_or_si128(res_1, _mm_and_si128(_mm_castps_si128(n4_1), maskw));
+		// pack x/y/z/w using 16-bit unpacks
+		__m128i res_0 = _mm_unpacklo_epi16(xzr, ywr);
+		__m128i res_1 = _mm_unpackhi_epi16(xzr, ywr);
 
 		_mm_storeu_si128(reinterpret_cast<__m128i*>(&data[(i + 0) * 4]), res_0);
 		_mm_storeu_si128(reinterpret_cast<__m128i*>(&data[(i + 2) * 4]), res_1);
@@ -574,15 +569,15 @@ static void decodeFilterOctSimd8(signed char* data, size_t count)
 	{
 		int32x4_t n4 = vld1q_s32(reinterpret_cast<int32_t*>(&data[i * 4]));
 
-		// sign-extends each of x,y in [x y ? ?] with arithmetic shifts
-		int32x4_t xf = vshrq_n_s32(vshlq_n_s32(n4, 24), 24);
+		// sign-extends y with arithmetic shifts and unpack x to align it to 32-bit boundary; fixed-point conversion below shifts it right
+		int32x4_t xfh = vshlq_n_s32(n4, 24);
 		int32x4_t yf = vshrq_n_s32(vshlq_n_s32(n4, 16), 24);
 
 		// unpack z; note that z is unsigned so we technically don't need to sign extend it
 		int32x4_t zf = vshrq_n_s32(vshlq_n_s32(n4, 8), 24);
 
 		// convert x and y to floats and reconstruct z; this assumes zf encodes 1.f at the same bit count
-		float32x4_t x = vcvtq_f32_s32(xf);
+		float32x4_t x = vcvtq_n_f32_s32(xfh, 24);
 		float32x4_t y = vcvtq_f32_s32(yf);
 		float32x4_t z = vsubq_f32(vcvtq_f32_s32(zf), vaddq_f32(vabsq_f32(x), vabsq_f32(y)));
 
@@ -625,8 +620,8 @@ static void decodeFilterOctSimd16(short* data, size_t count)
 		// gather both x/y 16-bit pairs in each 32-bit lane
 		int32x4_t n4 = vuzpq_s32(n4_0, n4_1).val[0];
 
-		// sign-extends each of x,y in [x y] with arithmetic shifts
-		int32x4_t xf = vshrq_n_s32(vshlq_n_s32(n4, 16), 16);
+		// sign-extends y with arithmetic shifts and unpack x to align it to 32-bit boundary; fixed-point conversion below shifts it right
+		int32x4_t xfh = vshlq_n_s32(n4, 16);
 		int32x4_t yf = vshrq_n_s32(n4, 16);
 
 		// unpack z; note that z is unsigned so we don't need to sign extend it
@@ -634,7 +629,7 @@ static void decodeFilterOctSimd16(short* data, size_t count)
 		int32x4_t zf = vandq_s32(z4, vdupq_n_s32(0x7fff));
 
 		// convert x and y to floats and reconstruct z; this assumes zf encodes 1.f at the same bit count
-		float32x4_t x = vcvtq_f32_s32(xf);
+		float32x4_t x = vcvtq_n_f32_s32(xfh, 16);
 		float32x4_t y = vcvtq_f32_s32(yf);
 		float32x4_t z = vsubq_f32(vcvtq_f32_s32(zf), vaddq_f32(vabsq_f32(x), vabsq_f32(y)));
 
@@ -662,17 +657,13 @@ static void decodeFilterOctSimd16(short* data, size_t count)
 		int32x4_t yr = vreinterpretq_s32_f32(vfmaq_f32(fsnap, y, s));
 		int32x4_t zr = vreinterpretq_s32_f32(vfmaq_f32(fsnap, z, s));
 
-		// mix x/z and y/0 to make 16-bit unpack easier
+		// mix x/z and y/w to make 16-bit unpack easier; w is in high 16 bits of z4
 		int32x4_t xzr = vsliq_n_s32(xr, zr, 16);
-		int32x4_t y0r = vandq_s32(yr, vdupq_n_s32(0xffff));
+		int32x4_t ywr = vbslq_s32(vdupq_n_u32(0xffff), yr, z4);
 
-		// pack x/y/z using 16-bit unpacks; note that this has 0 where we should have .w
-		int32x4_t res_0 = vreinterpretq_s32_s16(vzipq_s16(vreinterpretq_s16_s32(xzr), vreinterpretq_s16_s32(y0r)).val[0]);
-		int32x4_t res_1 = vreinterpretq_s32_s16(vzipq_s16(vreinterpretq_s16_s32(xzr), vreinterpretq_s16_s32(y0r)).val[1]);
-
-		// patch in .w
-		res_0 = vbslq_s32(vreinterpretq_u32_u64(vdupq_n_u64(0xffff000000000000)), n4_0, res_0);
-		res_1 = vbslq_s32(vreinterpretq_u32_u64(vdupq_n_u64(0xffff000000000000)), n4_1, res_1);
+		// pack x/y/z/w using 16-bit unpacks
+		int32x4_t res_0 = vreinterpretq_s32_s16(vzipq_s16(vreinterpretq_s16_s32(xzr), vreinterpretq_s16_s32(ywr)).val[0]);
+		int32x4_t res_1 = vreinterpretq_s32_s16(vzipq_s16(vreinterpretq_s16_s32(xzr), vreinterpretq_s16_s32(ywr)).val[1]);
 
 		vst1q_s32(reinterpret_cast<int32_t*>(&data[(i + 0) * 4]), res_0);
 		vst1q_s32(reinterpret_cast<int32_t*>(&data[(i + 2) * 4]), res_1);
@@ -692,10 +683,10 @@ static void decodeFilterQuatSimd(short* data, size_t count)
 		int32x4_t q4_xy = vuzpq_s32(q4_0, q4_1).val[0];
 		int32x4_t q4_zc = vuzpq_s32(q4_0, q4_1).val[1];
 
-		// sign-extends each of x,y in [x y] with arithmetic shifts
-		int32x4_t xf = vshrq_n_s32(vshlq_n_s32(q4_xy, 16), 16);
+		// sign-extends y,c with arithmetic shifts and unpack x,z to align them to 32-bit boundary; fixed-point conversion below shifts them right
+		int32x4_t xfh = vshlq_n_s32(q4_xy, 16);
 		int32x4_t yf = vshrq_n_s32(q4_xy, 16);
-		int32x4_t zf = vshrq_n_s32(vshlq_n_s32(q4_zc, 16), 16);
+		int32x4_t zfh = vshlq_n_s32(q4_zc, 16);
 		int32x4_t cf = vshrq_n_s32(q4_zc, 16);
 
 		// get a floating-point scaler using zc with bottom 2 bits set to 1 (which represents 1.f)
@@ -703,9 +694,9 @@ static void decodeFilterQuatSimd(short* data, size_t count)
 		float32x4_t s = vcvtq_f32_s32(sf);
 
 		// convert x/y/z to floating point (unscaled! implied scale of 1/sqrt(2.f) * 1/sf)
-		float32x4_t x = vcvtq_f32_s32(xf);
+		float32x4_t x = vcvtq_n_f32_s32(xfh, 16);
 		float32x4_t y = vcvtq_f32_s32(yf);
-		float32x4_t z = vcvtq_f32_s32(zf);
+		float32x4_t z = vcvtq_n_f32_s32(zfh, 16);
 
 		// reconstruct w as a square root (unscaled); we clamp to 0.f to avoid NaN due to precision errors
 		float32x4_t ws = vmulq_f32(s, s);
@@ -760,8 +751,8 @@ static void decodeFilterExpSimd(unsigned int* data, size_t count)
 		int32x4_t es = vshlq_n_s32(vaddq_s32(ef, vdupq_n_s32(127)), 23);
 
 		// decode 24-bit mantissa into floating-point value
-		int32x4_t mf = vshrq_n_s32(vshlq_n_s32(v, 8), 8);
-		float32x4_t m = vcvtq_f32_s32(mf);
+		int32x4_t mf = vshlq_n_s32(v, 8);
+		float32x4_t m = vcvtq_n_f32_s32(mf, 8);
 
 		float32x4_t r = vmulq_f32(vreinterpretq_f32_s32(es), m);
 
@@ -782,13 +773,10 @@ static void decodeFilterColorSimd8(unsigned char* data, size_t count)
 		int32x4_t af = vreinterpretq_s32_u32(vshrq_n_u32(vreinterpretq_u32_s32(c4), 24));
 
 		// recover scale from alpha high bit
-		int32x4_t as = af;
-		as = vorrq_s32(as, vshrq_n_s32(as, 1));
-		as = vorrq_s32(as, vshrq_n_s32(as, 2));
-		as = vorrq_s32(as, vshrq_n_s32(as, 4));
+		int32x4_t as = vreinterpretq_s32_u32(vshlq_u32(vdupq_n_u32(~0u), vnegq_s32(vclzq_s32(af))));
 
-		// expand alpha by one bit to match other components
-		af = vorrq_s32(vandq_s32(vshlq_n_s32(af, 1), as), vandq_s32(af, vdupq_n_s32(1)));
+		// expand alpha by one bit to match other components, replicating bottom bit
+		af = vandq_s32(vsliq_n_s32(af, af, 1), as);
 
 		// compute scaling factor
 		float32x4_t ss = vmulq_f32(vdupq_n_f32(255.f), vrecpeq_f32(vcvtq_f32_s32(as)));
@@ -832,14 +820,10 @@ static void decodeFilterColorSimd16(unsigned short* data, size_t count)
 		int32x4_t af = vreinterpretq_s32_u32(vshrq_n_u32(vreinterpretq_u32_s32(c4_cga), 16));
 
 		// recover scale from alpha high bit
-		int32x4_t as = af;
-		as = vorrq_s32(as, vshrq_n_s32(as, 1));
-		as = vorrq_s32(as, vshrq_n_s32(as, 2));
-		as = vorrq_s32(as, vshrq_n_s32(as, 4));
-		as = vorrq_s32(as, vshrq_n_s32(as, 8));
+		int32x4_t as = vreinterpretq_s32_u32(vshlq_u32(vdupq_n_u32(~0u), vnegq_s32(vclzq_s32(af))));
 
-		// expand alpha by one bit to match other components
-		af = vorrq_s32(vandq_s32(vshlq_n_s32(af, 1), as), vandq_s32(af, vdupq_n_s32(1)));
+		// expand alpha by one bit to match other components, replicating bottom bit
+		af = vandq_s32(vsliq_n_s32(af, af, 1), as);
 
 		// compute scaling factor
 		float32x4_t ss = vdivq_f32(vdupq_n_f32(65535.f), vcvtq_f32_s32(as));
@@ -967,17 +951,13 @@ static void decodeFilterOctSimd16(short* data, size_t count)
 		v128_t yr = wasm_f32x4_add(wasm_f32x4_mul(y, s), fsnap);
 		v128_t zr = wasm_f32x4_add(wasm_f32x4_mul(z, s), fsnap);
 
-		// mix x/z and y/0 to make 16-bit unpack easier
+		// mix x/z and y/w to make 16-bit unpack easier; w is in high 16 bits of z4
 		v128_t xzr = wasm_v128_or(wasm_v128_and(xr, wasm_i32x4_splat(0xffff)), wasm_i32x4_shl(zr, 16));
-		v128_t y0r = wasm_v128_and(yr, wasm_i32x4_splat(0xffff));
+		v128_t ywr = wasm_v128_bitselect(yr, z4, wasm_i32x4_splat(0xffff));
 
-		// pack x/y/z using 16-bit unpacks; note that this has 0 where we should have .w
-		v128_t res_0 = wasmx_unpacklo_v16x8(xzr, y0r);
-		v128_t res_1 = wasmx_unpackhi_v16x8(xzr, y0r);
-
-		// patch in .w
-		res_0 = wasm_v128_or(res_0, wasm_v128_and(n4_0, wasm_i64x2_splat(0xffff000000000000)));
-		res_1 = wasm_v128_or(res_1, wasm_v128_and(n4_1, wasm_i64x2_splat(0xffff000000000000)));
+		// pack x/y/z/w using 16-bit unpacks
+		v128_t res_0 = wasmx_unpacklo_v16x8(xzr, ywr);
+		v128_t res_1 = wasmx_unpackhi_v16x8(xzr, ywr);
 
 		wasm_v128_store(&data[(i + 0) * 4], res_0);
 		wasm_v128_store(&data[(i + 2) * 4], res_1);
