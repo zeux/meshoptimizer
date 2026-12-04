@@ -574,15 +574,15 @@ static void decodeFilterOctSimd8(signed char* data, size_t count)
 	{
 		int32x4_t n4 = vld1q_s32(reinterpret_cast<int32_t*>(&data[i * 4]));
 
-		// sign-extends each of x,y in [x y ? ?] with arithmetic shifts
-		int32x4_t xf = vshrq_n_s32(vshlq_n_s32(n4, 24), 24);
+		// sign-extends y with arithmetic shifts and unpack x to align it to 32-bit boundary; fixed-point conversion below shifts it right
+		int32x4_t xfh = vshlq_n_s32(n4, 24);
 		int32x4_t yf = vshrq_n_s32(vshlq_n_s32(n4, 16), 24);
 
 		// unpack z; note that z is unsigned so we technically don't need to sign extend it
 		int32x4_t zf = vshrq_n_s32(vshlq_n_s32(n4, 8), 24);
 
 		// convert x and y to floats and reconstruct z; this assumes zf encodes 1.f at the same bit count
-		float32x4_t x = vcvtq_f32_s32(xf);
+		float32x4_t x = vcvtq_n_f32_s32(xfh, 24);
 		float32x4_t y = vcvtq_f32_s32(yf);
 		float32x4_t z = vsubq_f32(vcvtq_f32_s32(zf), vaddq_f32(vabsq_f32(x), vabsq_f32(y)));
 
@@ -625,8 +625,8 @@ static void decodeFilterOctSimd16(short* data, size_t count)
 		// gather both x/y 16-bit pairs in each 32-bit lane
 		int32x4_t n4 = vuzpq_s32(n4_0, n4_1).val[0];
 
-		// sign-extends each of x,y in [x y] with arithmetic shifts
-		int32x4_t xf = vshrq_n_s32(vshlq_n_s32(n4, 16), 16);
+		// sign-extends y with arithmetic shifts and unpack x to align it to 32-bit boundary; fixed-point conversion below shifts it right
+		int32x4_t xfh = vshlq_n_s32(n4, 16);
 		int32x4_t yf = vshrq_n_s32(n4, 16);
 
 		// unpack z; note that z is unsigned so we don't need to sign extend it
@@ -634,7 +634,7 @@ static void decodeFilterOctSimd16(short* data, size_t count)
 		int32x4_t zf = vandq_s32(z4, vdupq_n_s32(0x7fff));
 
 		// convert x and y to floats and reconstruct z; this assumes zf encodes 1.f at the same bit count
-		float32x4_t x = vcvtq_f32_s32(xf);
+		float32x4_t x = vcvtq_n_f32_s32(xfh, 16);
 		float32x4_t y = vcvtq_f32_s32(yf);
 		float32x4_t z = vsubq_f32(vcvtq_f32_s32(zf), vaddq_f32(vabsq_f32(x), vabsq_f32(y)));
 
@@ -692,10 +692,10 @@ static void decodeFilterQuatSimd(short* data, size_t count)
 		int32x4_t q4_xy = vuzpq_s32(q4_0, q4_1).val[0];
 		int32x4_t q4_zc = vuzpq_s32(q4_0, q4_1).val[1];
 
-		// sign-extends each of x,y in [x y] with arithmetic shifts
-		int32x4_t xf = vshrq_n_s32(vshlq_n_s32(q4_xy, 16), 16);
+		// sign-extends y,c with arithmetic shifts and unpack x,z to align them to 32-bit boundary; fixed-point conversion below shifts them right
+		int32x4_t xfh = vshlq_n_s32(q4_xy, 16);
 		int32x4_t yf = vshrq_n_s32(q4_xy, 16);
-		int32x4_t zf = vshrq_n_s32(vshlq_n_s32(q4_zc, 16), 16);
+		int32x4_t zfh = vshlq_n_s32(q4_zc, 16);
 		int32x4_t cf = vshrq_n_s32(q4_zc, 16);
 
 		// get a floating-point scaler using zc with bottom 2 bits set to 1 (which represents 1.f)
@@ -703,9 +703,9 @@ static void decodeFilterQuatSimd(short* data, size_t count)
 		float32x4_t s = vcvtq_f32_s32(sf);
 
 		// convert x/y/z to floating point (unscaled! implied scale of 1/sqrt(2.f) * 1/sf)
-		float32x4_t x = vcvtq_f32_s32(xf);
+		float32x4_t x = vcvtq_n_f32_s32(xfh, 16);
 		float32x4_t y = vcvtq_f32_s32(yf);
-		float32x4_t z = vcvtq_f32_s32(zf);
+		float32x4_t z = vcvtq_n_f32_s32(zfh, 16);
 
 		// reconstruct w as a square root (unscaled); we clamp to 0.f to avoid NaN due to precision errors
 		float32x4_t ws = vmulq_f32(s, s);
@@ -760,8 +760,8 @@ static void decodeFilterExpSimd(unsigned int* data, size_t count)
 		int32x4_t es = vshlq_n_s32(vaddq_s32(ef, vdupq_n_s32(127)), 23);
 
 		// decode 24-bit mantissa into floating-point value
-		int32x4_t mf = vshrq_n_s32(vshlq_n_s32(v, 8), 8);
-		float32x4_t m = vcvtq_f32_s32(mf);
+		int32x4_t mf = vshlq_n_s32(v, 8);
+		float32x4_t m = vcvtq_n_f32_s32(mf, 8);
 
 		float32x4_t r = vmulq_f32(vreinterpretq_f32_s32(es), m);
 
