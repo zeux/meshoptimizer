@@ -662,17 +662,13 @@ static void decodeFilterOctSimd16(short* data, size_t count)
 		int32x4_t yr = vreinterpretq_s32_f32(vfmaq_f32(fsnap, y, s));
 		int32x4_t zr = vreinterpretq_s32_f32(vfmaq_f32(fsnap, z, s));
 
-		// mix x/z and y/0 to make 16-bit unpack easier
+		// mix x/z and y/w to make 16-bit unpack easier; w is in high 16 bits of z4
 		int32x4_t xzr = vsliq_n_s32(xr, zr, 16);
-		int32x4_t y0r = vandq_s32(yr, vdupq_n_s32(0xffff));
+		int32x4_t ywr = vbslq_s32(vdupq_n_u32(0xffff), yr, z4);
 
-		// pack x/y/z using 16-bit unpacks; note that this has 0 where we should have .w
-		int32x4_t res_0 = vreinterpretq_s32_s16(vzipq_s16(vreinterpretq_s16_s32(xzr), vreinterpretq_s16_s32(y0r)).val[0]);
-		int32x4_t res_1 = vreinterpretq_s32_s16(vzipq_s16(vreinterpretq_s16_s32(xzr), vreinterpretq_s16_s32(y0r)).val[1]);
-
-		// patch in .w
-		res_0 = vbslq_s32(vreinterpretq_u32_u64(vdupq_n_u64(0xffff000000000000)), n4_0, res_0);
-		res_1 = vbslq_s32(vreinterpretq_u32_u64(vdupq_n_u64(0xffff000000000000)), n4_1, res_1);
+		// pack x/y/z/w using 16-bit unpacks
+		int32x4_t res_0 = vreinterpretq_s32_s16(vzipq_s16(vreinterpretq_s16_s32(xzr), vreinterpretq_s16_s32(ywr)).val[0]);
+		int32x4_t res_1 = vreinterpretq_s32_s16(vzipq_s16(vreinterpretq_s16_s32(xzr), vreinterpretq_s16_s32(ywr)).val[1]);
 
 		vst1q_s32(reinterpret_cast<int32_t*>(&data[(i + 0) * 4]), res_0);
 		vst1q_s32(reinterpret_cast<int32_t*>(&data[(i + 2) * 4]), res_1);
