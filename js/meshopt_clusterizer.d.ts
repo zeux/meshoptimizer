@@ -66,4 +66,11 @@ export const MeshoptClusterizer: {
 	computeClusterBounds: (indices: Uint32Array, vertex_positions: Float32Array, vertex_positions_stride: number) => Bounds;
 	computeMeshletBounds: (buffers: MeshletBuffers, vertex_positions: Float32Array, vertex_positions_stride: number) => Bounds[];
 	computeSphereBounds: (positions: Float32Array, positions_stride: number, radii?: Float32Array, radii_stride?: number) => Bounds;
+
+	partitionClusters: (
+		cluster_indices: Uint32Array[],
+		vertex_positions: Float32Array | null,
+		vertex_positions_stride: number,
+		target_size: number
+	) => [Uint32Array, number];
 };
