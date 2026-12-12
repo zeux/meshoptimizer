@@ -121,6 +121,21 @@ const tests = {
 		assert(Math.abs(br.centerZ - 1.0) < 1e-3);
 		assert(Math.abs(br.radius - 3.0) < 1e-3);
 	},
+
+	partitionSpatial: function () {
+		const ci = [new Uint32Array([0, 1, 2]), new Uint32Array([0, 3, 4]), new Uint32Array([0, 5, 6])];
+		const vb = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 2, 0, 2, 0, 0, -1, 0, 0, 0, -1, 0]);
+
+		const resn = clusterizer.partitionClusters(ci, null, 0, 2);
+
+		assert.deepStrictEqual(resn[0], new Uint32Array([0, 0, 1]));
+		assert(resn[1] === 2);
+
+		const resp = clusterizer.partitionClusters(ci, vb, 3, 2);
+
+		assert.deepStrictEqual(resp[0], new Uint32Array([0, 1, 0]));
+		assert(resp[1] === 2);
+	},
 };
 
 clusterizer.ready.then(() => {

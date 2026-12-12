@@ -285,6 +285,12 @@ Finally, it is possible to compute spherical bounds of an arbitrary set of point
 computeSphereBounds: (positions: Float32Array, positions_stride: number, radii?: Float32Array, radii_stride?: number) => Bounds;
 ```
 
+Generated clusters can be partitioned into groups of similar size using `partitionClusters`; this is useful when building cluster hierarchies. The algorithm assigns each cluster to a partition, aiming for a target partition size while prioritizing topological locality (sharing vertices) and spatial locality, if vertex positions are specified. The resulting partitions can be used for more efficient batched processing of clusters, or for hierarchical simplification schemes similar to Nanite. The function returns an array of partition ids as well as the total number of partitions; the partitions may be both smaller and larger than the target size, but not larger than `target_size + target_size / 3`.
+
+```ts
+partitionClusters: (cluster_indices: Uint32Array[], vertex_positions: Float32Array | null, vertex_positions_stride: number, target_size: number) => [Uint32Array, number];
+```
+
 ## Tangents
 
 `MeshoptTangents` (`meshopt_tangents.js`) implements tangent space generation for meshes that use tangent space normal maps. These meshes often require per-vertex tangent vectors in addition to normals; these could be exported alongside mesh data, but this module can generate them from positions, normals and texture coordinates:
