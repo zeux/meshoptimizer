@@ -1246,7 +1246,7 @@ static bool hasTriangleFlip(const Vector3& a, const Vector3& b, const Vector3& c
 	return ndp <= 0.25f * sqrtf(abc * abd);
 }
 
-static bool hasTriangleFlips(const EdgeAdjacency& adjacency, const Vector3* vertex_positions, const unsigned int* collapse_remap, unsigned int i0, unsigned int i1)
+static bool hasTriangleFlips(const EdgeAdjacency& adjacency, const Vector3* vertex_positions, const unsigned int* collapse_remap, const unsigned int* remap, unsigned int i0, unsigned int i1)
 {
 	assert(collapse_remap[i0] == i0);
 	assert(collapse_remap[i1] == i1);
@@ -1263,7 +1263,7 @@ static bool hasTriangleFlips(const EdgeAdjacency& adjacency, const Vector3* vert
 		unsigned int b = collapse_remap[edges[i].prev];
 
 		// skip triangles that will get collapsed by i0->i1 collapse or already got collapsed previously
-		if (a == i1 || b == i1 || a == b)
+		if (a == i1 || b == i1 || remap[a] == remap[b])
 			continue;
 
 		// early-out when at least one triangle flips due to a collapse
@@ -1584,7 +1584,7 @@ static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* 
 			continue;
 		}
 
-		if (hasTriangleFlips(adjacency, vertex_positions, collapse_remap, r0, r1))
+		if (hasTriangleFlips(adjacency, vertex_positions, collapse_remap, remap, r0, r1))
 		{
 			// adjust collapse goal since this collapse is invalid and shouldn't factor into error goal
 			edge_collapse_goal++;
