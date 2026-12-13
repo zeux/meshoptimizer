@@ -1963,6 +1963,67 @@ static void simplifyFlip()
 	assert(memcmp(ib, expected, sizeof(expected)) == 0);
 }
 
+static void simplifyUVFlips()
+{
+	// The XY mesh is convex but the UV boundary is concave at vertex 0.
+	// Removing vertex 2 would fold triangle 013 over 034 in UV space.
+	const float vb[][3] = {
+	    {0, 0, 0}, {1, 0, 0}, {1, 0.5f, 0}, {0, 1, 0}, {-2, 1, 0} //
+	};
+	const unsigned int ib[] = {0, 1, 2, 0, 2, 3, 0, 3, 4};
+
+	for (int mirror = 0; mirror < 2; ++mirror)
+	{
+		float sign = mirror ? -1.f : 1.f;
+		const float uv[][2] = {
+		    {13.f / 32, sign * 5.f / 32}, {0.5f, 0}, {0.5f, sign * 0.25f}, {0.25f, sign * 0.25f}, {0, sign * 0.25f} //
+		};
+		const float weights[] = {1, 1};
+
+		unsigned int result[9];
+		size_t count = meshopt_simplifyWithAttributes(result, ib, 9, vb[0], 5, sizeof(vb[0]), uv[0], sizeof(uv[0]), weights, 2, NULL, 6, 1.f, meshopt_SimplifyPreventUVFlips);
+		assert(count == 6);
+
+		for (size_t i = 0; i < count; i += 3)
+		{
+			const float* a = uv[result[i]];
+			const float* b = uv[result[i + 1]];
+			const float* c = uv[result[i + 2]];
+			assert(((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) * sign > 0);
+		}
+	}
+}
+
+static void simplifyUVFlipsSparse()
+{
+	// Two charts share an edge in position space. The second chart is mirrored.
+	// Removing vertex 7 would give triangle 568 zero UV area.
+	const float vb[][3] = {
+	    {0, 0, 0}, {1, 0, 0}, {1, -0.5f, 0}, {0, -1, 0}, {-2, -1, 0},
+	    {0, 0, 0}, {1, 0, 0}, {1, 0.5f, 0}, {0, 1, 0}, {-2, 1, 0} //
+	};
+	const float uv[][2] = {
+	    {0, 0}, {1, 0}, {1, 0.5f}, {0, 1}, {-2, 1},
+	    {11.f / 32, 5.f / 32}, {0.5f, 0}, {0.5f, 0.25f}, {0.25f, 0.25f}, {0, 0.25f} //
+	};
+	const unsigned int ib[] = {5, 6, 7, 5, 7, 8, 5, 8, 9, 0, 2, 1, 0, 3, 2, 0, 4, 3};
+	const float weights[] = {0, 0};
+
+	// The constraint still applies when UVs don't contribute to the error metric.
+	unsigned int result[18];
+	size_t count = meshopt_simplifyWithAttributes(result, ib, 18, vb[0], 10, sizeof(vb[0]), uv[0], sizeof(uv[0]), weights, 2, NULL, 12, 1.f, meshopt_SimplifySparse | meshopt_SimplifyPreventUVFlips);
+	assert(count == 12);
+
+	for (size_t i = 0; i < count; i += 3)
+	{
+		const float* a = uv[result[i]];
+		const float* b = uv[result[i + 1]];
+		const float* c = uv[result[i + 2]];
+		float sign = result[i] < 5 ? -1.f : 1.f;
+		assert(((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) * sign > 0);
+	}
+}
+
 static void simplifyScale()
 {
 	const float vb[] = {0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3};
@@ -3684,6 +3745,8 @@ void runTests()
 	simplifySloppyLocks();
 	simplifyPointsStuck();
 	simplifyFlip();
+	simplifyUVFlips();
+	simplifyUVFlipsSparse();
 	simplifyScale();
 	simplifyDegenerate();
 	simplifyLockBorder();

@@ -529,6 +529,11 @@ static void classifyVertices(unsigned char* result, unsigned int* loop, unsigned
 				result[i] = Kind_Locked;
 }
 
+struct Vector2
+{
+	float x, y;
+};
+
 struct Vector3
 {
 	float x, y, z;
@@ -1246,9 +1251,14 @@ static bool hasTriangleFlip(const Vector3& a, const Vector3& b, const Vector3& c
 	return ndp <= 0.25f * sqrtf(abc * abd);
 }
 
-static bool hasTriangleFlips(const EdgeAdjacency& adjacency, const Vector3* vertex_positions, const unsigned int* collapse_remap, unsigned int i0, unsigned int i1)
+static double uvArea(const Vector2& a, const Vector2& b, const Vector2& c)
 {
-	assert(collapse_remap[i0] == i0);
+	return (double(b.x) - a.x) * (double(c.y) - a.y) - (double(b.y) - a.y) * (double(c.x) - a.x);
+}
+
+static bool hasTriangleFlips(const EdgeAdjacency& adjacency, const Vector3* vertex_positions, const Vector2* vertex_uvs, const unsigned int* collapse_remap, const unsigned int* remap, unsigned int i0, unsigned int i1)
+{
+	assert(vertex_uvs || collapse_remap[i0] == i0);
 	assert(collapse_remap[i1] == i1);
 
 	const Vector3& v0 = vertex_positions[i0];
@@ -1263,12 +1273,24 @@ static bool hasTriangleFlips(const EdgeAdjacency& adjacency, const Vector3* vert
 		unsigned int b = collapse_remap[edges[i].prev];
 
 		// skip triangles that will get collapsed by i0->i1 collapse or already got collapsed previously
-		if (a == i1 || b == i1 || a == b)
+		unsigned int ra = vertex_uvs ? remap[a] : a;
+		unsigned int rb = vertex_uvs ? remap[b] : b;
+		unsigned int r1 = vertex_uvs ? remap[i1] : i1;
+		if (ra == r1 || rb == r1 || ra == rb)
 			continue;
 
-		// early-out when at least one triangle flips due to a collapse
 		if (hasTriangleFlip(vertex_positions[a], vertex_positions[b], v0, v1))
 			return true;
+
+		if (vertex_uvs)
+		{
+			// Preserve the local winding, including mirrored charts. A zero area input has no winding.
+			double before = uvArea(vertex_uvs[a], vertex_uvs[b], vertex_uvs[i0]);
+			double after = uvArea(vertex_uvs[a], vertex_uvs[b], vertex_uvs[i1]);
+
+			if ((before > 0 && after <= 0) || (before < 0 && after >= 0))
+				return true;
+		}
 	}
 
 	return false;
@@ -1524,7 +1546,7 @@ static void sortEdgeCollapses(unsigned int* sort_order, const Collapse* collapse
 	}
 }
 
-static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* collapse_locked, const Collapse* collapses, size_t collapse_count, const unsigned int* collapse_order, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback, const Vector3* vertex_positions, const EdgeAdjacency& adjacency, size_t triangle_collapse_goal, float error_limit, float& result_error)
+static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* collapse_locked, const Collapse* collapses, size_t collapse_count, const unsigned int* collapse_order, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback, const Vector3* vertex_positions, const Vector2* vertex_uvs, const EdgeAdjacency& adjacency, size_t triangle_collapse_goal, float error_limit, float& result_error)
 {
 	size_t edge_collapses = 0;
 	size_t triangle_collapses = 0;
@@ -1584,7 +1606,7 @@ static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* 
 			continue;
 		}
 
-		if (hasTriangleFlips(adjacency, vertex_positions, collapse_remap, r0, r1))
+		if (!vertex_uvs && hasTriangleFlips(adjacency, vertex_positions, NULL, collapse_remap, remap, r0, r1))
 		{
 			// adjust collapse goal since this collapse is invalid and shouldn't factor into error goal
 			edge_collapse_goal++;
@@ -1628,6 +1650,33 @@ static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* 
 			assert(wedge[i0] == i0);
 
 			collapse_remap[i0] = i1;
+		}
+
+		if (vertex_uvs)
+		{
+			// The target on each side of a seam is only known after mapping the entire wedge.
+			bool flip = false;
+			unsigned int v = i0;
+			do
+			{
+				flip = hasTriangleFlips(adjacency, vertex_positions, vertex_uvs, collapse_remap, remap, v, collapse_remap[v]);
+				v = wedge[v];
+			} while (!flip && v != i0);
+
+			if (flip)
+			{
+				// No vertex in the source wedge was previously collapsed in this pass.
+				v = i0;
+				do
+				{
+					collapse_remap[v] = v;
+					v = wedge[v];
+				} while (v != i0);
+
+				edge_collapse_goal++;
+				TRACESTATS(2);
+				continue;
+			}
 		}
 
 		// note: we technically don't need to lock r1 if it's a locked vertex, as it can't move and its quadric won't be used
@@ -2349,6 +2398,7 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	assert(vertex_attributes_stride >= attribute_count * sizeof(float) && vertex_attributes_stride <= 256);
 	assert(vertex_attributes_stride % sizeof(float) == 0);
 	assert(attribute_count <= kMaxAttributes);
+	assert(!(options & meshopt_SimplifyPreventUVFlips) || (attribute_count >= 2 && !(options & meshopt_SimplifyInternalSolve)));
 	for (size_t i = 0; i < attribute_count; ++i)
 		assert(attribute_weights[i] >= 0);
 
@@ -2399,6 +2449,19 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	Vector3* vertex_positions = allocator.allocate<Vector3>(vertex_count);
 	float vertex_offset[3] = {};
 	float vertex_scale = rescalePositions(vertex_positions, vertex_positions_data, vertex_count, vertex_positions_stride, sparse_remap, vertex_offset);
+
+	// Read UVs before zero-weight attributes are removed from the error metric.
+	Vector2* vertex_uvs = NULL;
+	if ((options & meshopt_SimplifyPreventUVFlips) && attribute_count >= 2 && !(options & meshopt_SimplifyInternalSolve))
+	{
+		vertex_uvs = allocator.allocate<Vector2>(vertex_count);
+		for (size_t i = 0; i < vertex_count; ++i)
+		{
+			const float* uv = vertex_attributes_data + (sparse_remap ? sparse_remap[i] : i) * (vertex_attributes_stride / sizeof(float));
+			vertex_uvs[i].x = uv[0];
+			vertex_uvs[i].y = uv[1];
+		}
+	}
 
 	float* vertex_attributes = NULL;
 	unsigned int attribute_remap[kMaxAttributes];
@@ -2491,8 +2554,8 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 
 	while (result_count > target_index_count)
 	{
-		// note: throughout the simplification process adjacency structure reflects welded topology for result-in-progress
-		updateEdgeAdjacency(adjacency, result, result_count, vertex_count, remap);
+		// UV checks need the original vertex on each side of a seam instead of the welded position.
+		updateEdgeAdjacency(adjacency, result, result_count, vertex_count, vertex_uvs ? NULL : remap);
 
 		size_t edge_collapse_count = pickEdgeCollapses(edge_collapses, collapse_capacity, result, result_count, remap, vertex_kind, loop, loopback);
 		assert(edge_collapse_count <= collapse_capacity);
@@ -2516,7 +2579,7 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 
 		memset(collapse_locked, 0, vertex_count);
 
-		size_t collapses = performEdgeCollapses(collapse_remap, collapse_locked, edge_collapses, edge_collapse_count, collapse_order, remap, wedge, vertex_kind, loop, loopback, vertex_positions, adjacency, triangle_collapse_goal, error_limit, result_error);
+		size_t collapses = performEdgeCollapses(collapse_remap, collapse_locked, edge_collapses, edge_collapse_count, collapse_order, remap, wedge, vertex_kind, loop, loopback, vertex_positions, vertex_uvs, adjacency, triangle_collapse_goal, error_limit, result_error);
 
 		// no edges can be collapsed any more due to hitting the error limit or triangle collapse limit
 		if (collapses == 0)
