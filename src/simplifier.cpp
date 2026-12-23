@@ -1869,14 +1869,13 @@ static void solveAttributes(Vector3* vertex_positions, float* vertex_attributes,
 	}
 }
 
-static void dilateBorders(Vector3* vertex_positions, float* dilate_offsets, size_t vertex_count, const unsigned int* indices, size_t index_count, const EdgeAdjacency& adjacency, const unsigned int* remap, const unsigned char* vertex_kind, float border_loss, float limit)
+static void dilateBorders(Vector3* vertex_positions, float* dilate_offsets, size_t vertex_count, const unsigned int* indices, size_t index_count, const EdgeAdjacency& adjacency, const unsigned int* remap, const unsigned char* vertex_kind, float loss, float limit)
 {
 	static const int next[4] = {1, 2, 0, 1};
 
 	memset(dilate_offsets, 0, vertex_count * 4 * sizeof(float));
 
-	float perimeter = 0.f;
-
+	// compute dilation offsets as edge normal sums
 	for (size_t i = 0; i < index_count; i += 3)
 		for (int e = 0; e < 3; ++e)
 		{
@@ -1905,7 +1904,7 @@ static void dilateBorders(Vector3* vertex_positions, float* dilate_offsets, size
 			Vector3 nv = {cv.x - ev.x * cp, cv.y - ev.y * cp, cv.z - ev.z * cp};
 			float nl = sqrtf(nv.x * nv.x + nv.y * nv.y + nv.z * nv.z);
 
-			// accumulate edge normals weighted by edge length; we will renormalize by perimeter before applying
+			// accumulate edge normals weighted by edge length; we will renormalize before applying
 			float ns = nl > 0.f ? el / nl : 0;
 
 			if (vertex_kind[i0] == Kind_Border || vertex_kind[i0] == Kind_Fringe)
@@ -1923,37 +1922,76 @@ static void dilateBorders(Vector3* vertex_positions, float* dilate_offsets, size
 				dilate_offsets[b * 4 + 2] += nv.z * ns;
 				dilate_offsets[b * 4 + 3] += el;
 			}
-
-			perimeter += el;
 		}
 
-	if (perimeter == 0.f)
-		return;
-
-	float distance = border_loss / perimeter;
-
-#if TRACE
-	printf("dilate: loss %e perimeter %e => distance %e with limit %e\n", border_loss, perimeter, distance, limit);
-#endif
-
-	distance = distance > limit ? limit : distance;
-
+	// normalize edge normals; every vertex after this will move by the same distance
 	for (size_t i = 0; i < vertex_count; ++i)
 	{
 		float* n = &dilate_offsets[i * 4];
 
-		if (n[3] > 0.f)
-		{
-			// we average the normals and then divide by length twice: once to normalize, and once to extend the offset into a miter
-			float nx = n[0] / n[3], ny = n[1] / n[3], nz = n[2] / n[3];
-			float nn = nx * nx + ny * ny + nz * nz;
-			float ns = 1.f / (nn > 0.15f ? nn : 0.15f);
+		if (n[3] == 0.f)
+			continue;
 
-			n[0] = nx * ns;
-			n[1] = ny * ns;
-			n[2] = nz * ns;
-		}
+		float nl = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+		float ns = nl == 0.f ? 0.f : 1.f / nl;
+
+		n[0] *= ns;
+		n[1] *= ns;
+		n[2] *= ns;
 	}
+
+	// when vertices are displaced by d, straight borders expand area by perimeter * d, but corners expand it depending on the angle
+	// we approximate the total area growth as a quadratic: loss = gain1*d + gain2*d^2
+	float gain1 = 0, gain2 = 0;
+
+	for (size_t i = 0; i < index_count; i += 3)
+	{
+		unsigned int i0 = indices[i + 0], i1 = indices[i + 1], i2 = indices[i + 2];
+
+		const float* n0 = &dilate_offsets[remap[i0] * 4];
+		const float* n1 = &dilate_offsets[remap[i1] * 4];
+		const float* n2 = &dilate_offsets[remap[i2] * 4];
+
+		if (n0[3] == 0.f && n1[3] == 0.f && n2[3] == 0.f)
+			continue;
+
+		const Vector3& p0 = vertex_positions[i0];
+		const Vector3& p1 = vertex_positions[i1];
+		const Vector3& p2 = vertex_positions[i2];
+
+		// every vertex moves by d*n; this allows us to express the area growth due to expansion as a function of d
+		// assuming triangles do not rotate and with e1 = p1 - p0, e2 = p2 - p0, d1 = n1 - n0, d2 = n2 - n0, we get:
+
+		// area*2 = dot(normal, cross((p1 + n1 * d) - (p0 + n0 * d), (p2 + n2 * d) - (p0 + n0 * d)))
+		// area*2 = dot(normal, cross(e1 + d1 * d, e2 + d2 * d))
+		// area*2 = dot(normal, cross(e1, e2)) + dot(normal, cross(e1, d2) + cross(d1, e2)) * d + dot(normal, cross(d1, d2)) * d^2
+
+		// this is additive over all triangles so we can accumulate the dot/cross terms into gain1 (linear) and gain2 (quadratic)
+		Vector3 e1 = {p1.x - p0.x, p1.y - p0.y, p1.z - p0.z};
+		Vector3 e2 = {p2.x - p0.x, p2.y - p0.y, p2.z - p0.z};
+		Vector3 d1 = {n1[0] - n0[0], n1[1] - n0[1], n1[2] - n0[2]};
+		Vector3 d2 = {n2[0] - n0[0], n2[1] - n0[1], n2[2] - n0[2]};
+
+		Vector3 nv = {e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x};
+		Vector3 lv = {e1.y * d2.z - e1.z * d2.y + d1.y * e2.z - d1.z * e2.y, e1.z * d2.x - e1.x * d2.z + d1.z * e2.x - d1.x * e2.z, e1.x * d2.y - e1.y * d2.x + d1.x * e2.y - d1.y * e2.x};
+		Vector3 qv = {d1.y * d2.z - d1.z * d2.y, d1.z * d2.x - d1.x * d2.z, d1.x * d2.y - d1.y * d2.x};
+
+		float nl = sqrtf(nv.x * nv.x + nv.y * nv.y + nv.z * nv.z);
+		float ns = nl == 0.f ? 0.f : 0.5f / nl;
+
+		gain1 += (nv.x * lv.x + nv.y * lv.y + nv.z * lv.z) * ns;
+		gain2 += (nv.x * qv.x + nv.y * qv.y + nv.z * qv.z) * ns;
+	}
+
+	// solve loss = gain1*d + gain2*d^2; we assume quadratic term is non-negative to ensure quadratic approximation can't expand the distance
+	float distance = gain1 > 0.f ? 2.f * loss / (gain1 + sqrtf(gain1 * gain1 + 4.f * loss * (gain2 > 0.f ? gain2 : 0.f))) : 0.f;
+
+#if TRACE
+	printf("dilate: loss %e gain1 %e gain2 %e => distance %e with limit %e\n", loss, gain1, gain2, distance, limit);
+#endif
+
+	// limit distance by the accumulated error to avoid excessive dilation
+	distance = distance < limit ? distance : limit;
 
 	// dilate positions for all referencing wedges using the canonical offset computed above; no-op for vertices that weren't dilated
 	for (size_t i = 0; i < vertex_count; ++i)
