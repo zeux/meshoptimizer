@@ -483,6 +483,8 @@ enum
 	meshopt_SimplifyPreserveFolds = 1 << 7,
 	/* Experimental: Clamp attribute error to match position error scale and avoid extreme error values in areas with high attribute variance. */
 	meshopt_SimplifyErrorClamped = 1 << 8,
+	/* Experimental: Dilate open borders to try to mitigate area loss; most useful for foliage. Only supported by meshopt_simplifyWithUpdate. */
+	meshopt_SimplifyDilateBorder = 1 << 9,
 };
 
 /**

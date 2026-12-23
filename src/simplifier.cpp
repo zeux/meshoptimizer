@@ -1524,7 +1524,45 @@ static void sortEdgeCollapses(unsigned int* sort_order, const Collapse* collapse
 	}
 }
 
-static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* collapse_locked, const Collapse* collapses, size_t collapse_count, const unsigned int* collapse_order, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback, const Vector3* vertex_positions, const EdgeAdjacency& adjacency, size_t triangle_collapse_goal, float error_limit, float& result_error)
+static float getTriangleArea(const Vector3& p0, const Vector3& p1, const Vector3& p2)
+{
+	Vector3 p10 = {p1.x - p0.x, p1.y - p0.y, p1.z - p0.z};
+	Vector3 p20 = {p2.x - p0.x, p2.y - p0.y, p2.z - p0.z};
+	Vector3 normal = {p10.y * p20.z - p10.z * p20.y, p10.z * p20.x - p10.x * p20.z, p10.x * p20.y - p10.y * p20.x};
+
+	return sqrtf(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z) * 0.5f;
+}
+
+static float getBorderLoss(const EdgeAdjacency& adjacency, const Vector3* vertex_positions, const unsigned int* collapse_remap, const unsigned int* remap, unsigned int i0, unsigned int i1)
+{
+	const Vector3& v0 = vertex_positions[i0];
+	const Vector3& v1 = vertex_positions[i1];
+
+	const EdgeAdjacency::Edge* edges = &adjacency.data[adjacency.offsets[i0]];
+	size_t count = adjacency.offsets[i0 + 1] - adjacency.offsets[i0];
+
+	float loss = 0.f;
+
+	for (size_t i = 0; i < count; ++i)
+	{
+		unsigned int a = collapse_remap[edges[i].next];
+		unsigned int b = collapse_remap[edges[i].prev];
+
+		// skip triangles that already got collapsed previously
+		if (remap[a] == remap[b])
+			continue;
+
+		loss += getTriangleArea(v0, vertex_positions[a], vertex_positions[b]);
+
+		// triangles that do not get collapsed by i0->i1 collapse get v0 replaced by v1
+		if (a != i1 && b != i1)
+			loss -= getTriangleArea(v1, vertex_positions[a], vertex_positions[b]);
+	}
+
+	return loss;
+}
+
+static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* collapse_locked, const Collapse* collapses, size_t collapse_count, const unsigned int* collapse_order, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback, const Vector3* vertex_positions, const EdgeAdjacency& adjacency, size_t triangle_collapse_goal, float error_limit, float& result_error, float* border_loss)
 {
 	size_t edge_collapses = 0;
 	size_t triangle_collapses = 0;
@@ -1595,6 +1633,10 @@ static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* 
 
 		assert(collapse_remap[r0] == r0);
 		assert(collapse_remap[r1] == r1);
+
+		// track the boundary area changed during border collapses; needs to be called before recording collapse below
+		if (border_loss && (kind == Kind_Border || kind == Kind_Fringe))
+			*border_loss += getBorderLoss(adjacency, vertex_positions, collapse_remap, remap, r0, r1);
 
 		if (kind == Kind_Complex || kind == Kind_Fringe)
 		{
@@ -2484,6 +2526,7 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	size_t result_count = index_count;
 	float result_error = 0;
 	float vertex_error = 0;
+	float border_loss = 0;
 
 	// target_error input is linear; we need to adjust it to match quadricError units
 	float error_scale = (options & meshopt_SimplifyErrorAbsolute) ? vertex_scale : 1.f;
@@ -2516,7 +2559,7 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 
 		memset(collapse_locked, 0, vertex_count);
 
-		size_t collapses = performEdgeCollapses(collapse_remap, collapse_locked, edge_collapses, edge_collapse_count, collapse_order, remap, wedge, vertex_kind, loop, loopback, vertex_positions, adjacency, triangle_collapse_goal, error_limit, result_error);
+		size_t collapses = performEdgeCollapses(collapse_remap, collapse_locked, edge_collapses, edge_collapse_count, collapse_order, remap, wedge, vertex_kind, loop, loopback, vertex_positions, adjacency, triangle_collapse_goal, error_limit, result_error, (options & meshopt_SimplifyDilateBorder) ? &border_loss : NULL);
 
 		// no edges can be collapsed any more due to hitting the error limit or triangle collapse limit
 		if (collapses == 0)
@@ -2627,6 +2670,7 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 size_t meshopt_simplify(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions_data, size_t vertex_count, size_t vertex_positions_stride, size_t target_index_count, float target_error, unsigned int options, float* out_result_error)
 {
 	assert((options & meshopt_SimplifyInternalSolve) == 0); // use meshopt_simplifyWithUpdate instead
+	assert((options & meshopt_SimplifyDilateBorder) == 0);  // only compatible with meshopt_simplifyWithUpdate
 
 	return meshopt_simplifyEdge(destination, indices, index_count, vertex_positions_data, vertex_count, vertex_positions_stride, NULL, 0, NULL, 0, NULL, target_index_count, target_error, options, out_result_error);
 }
@@ -2634,6 +2678,7 @@ size_t meshopt_simplify(unsigned int* destination, const unsigned int* indices, 
 size_t meshopt_simplifyWithAttributes(unsigned int* destination, const unsigned int* indices, size_t index_count, const float* vertex_positions_data, size_t vertex_count, size_t vertex_positions_stride, const float* vertex_attributes_data, size_t vertex_attributes_stride, const float* attribute_weights, size_t attribute_count, const unsigned char* vertex_lock, size_t target_index_count, float target_error, unsigned int options, float* out_result_error)
 {
 	assert((options & meshopt_SimplifyInternalSolve) == 0); // use meshopt_simplifyWithUpdate instead
+	assert((options & meshopt_SimplifyDilateBorder) == 0);  // only compatible with meshopt_simplifyWithUpdate
 
 	return meshopt_simplifyEdge(destination, indices, index_count, vertex_positions_data, vertex_count, vertex_positions_stride, vertex_attributes_data, vertex_attributes_stride, attribute_weights, attribute_count, vertex_lock, target_index_count, target_error, options, out_result_error);
 }
