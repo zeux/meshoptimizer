@@ -1084,10 +1084,9 @@ static void fillVertexQuadrics(Quadric* vertex_quadrics, const Vector3* vertex_p
 
 static void fillEdgeQuadrics(Quadric* vertex_quadrics, const unsigned int* indices, size_t index_count, const Vector3* vertex_positions, const unsigned int* remap, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback)
 {
-	for (size_t i = 0; i < index_count; i += 3)
-	{
-		static const int next[4] = {1, 2, 0, 1};
+	static const int next[4] = {1, 2, 0, 1};
 
+	for (size_t i = 0; i < index_count; i += 3)
 		for (int e = 0; e < 3; ++e)
 		{
 			unsigned int i0 = indices[i + e];
@@ -1140,7 +1139,6 @@ static void fillEdgeQuadrics(Quadric* vertex_quadrics, const unsigned int* indic
 			quadricAdd(vertex_quadrics[remap[i0]], Q);
 			quadricAdd(vertex_quadrics[remap[i1]], Q);
 		}
-	}
 }
 
 static unsigned int oppositeVertex(const EdgeAdjacency& adjacency, unsigned int a, unsigned int b, const unsigned int* remap, const unsigned int* wedge)
@@ -1868,6 +1866,104 @@ static void solveAttributes(Vector3* vertex_positions, float* vertex_attributes,
 				v = wedge[v];
 			} while (v != i);
 		}
+	}
+}
+
+static void dilateBorders(Vector3* vertex_positions, float* dilate_offsets, size_t vertex_count, const unsigned int* indices, size_t index_count, const EdgeAdjacency& adjacency, const unsigned int* remap, const unsigned char* vertex_kind, float border_loss, float limit)
+{
+	static const int next[4] = {1, 2, 0, 1};
+
+	memset(dilate_offsets, 0, vertex_count * 4 * sizeof(float));
+
+	float perimeter = 0.f;
+
+	for (size_t i = 0; i < index_count; i += 3)
+		for (int e = 0; e < 3; ++e)
+		{
+			unsigned int i0 = indices[i + e], i1 = indices[i + next[e]], i2 = indices[i + next[e + 1]];
+			unsigned int a = remap[i0], b = remap[i1];
+
+			// one of the vertices must be border/fringe; additional checks help validate the border
+			if (vertex_kind[i0] != Kind_Border && vertex_kind[i0] != Kind_Fringe && vertex_kind[i1] != Kind_Border && vertex_kind[i1] != Kind_Fringe)
+				continue;
+
+			// a border-border or fringe-fringe edge may be an interior edge; we can't rely on loops for fringes but we have adjacency available
+			// note: we need to check remapped indices because adjacency is welded at this point
+			if (hasEdge(adjacency, b, a))
+				continue;
+
+			const Vector3& va = vertex_positions[i0];
+			const Vector3& vb = vertex_positions[i1];
+			const Vector3& vc = vertex_positions[i2];
+
+			Vector3 ev = {vb.x - va.x, vb.y - va.y, vb.z - va.z};
+			float el = sqrtf(ev.x * ev.x + ev.y * ev.y + ev.z * ev.z);
+
+			// compute edge normal by projecting C onto AB
+			Vector3 cv = {va.x - vc.x, va.y - vc.y, va.z - vc.z};
+			float cp = (cv.x * ev.x + cv.y * ev.y + cv.z * ev.z) / (el > 0.f ? el * el : 1.f);
+			Vector3 nv = {cv.x - ev.x * cp, cv.y - ev.y * cp, cv.z - ev.z * cp};
+			float nl = sqrtf(nv.x * nv.x + nv.y * nv.y + nv.z * nv.z);
+
+			// accumulate edge normals weighted by edge length; we will renormalize by perimeter before applying
+			float ns = nl > 0.f ? el / nl : 0;
+
+			if (vertex_kind[i0] == Kind_Border || vertex_kind[i0] == Kind_Fringe)
+			{
+				dilate_offsets[a * 4 + 0] += nv.x * ns;
+				dilate_offsets[a * 4 + 1] += nv.y * ns;
+				dilate_offsets[a * 4 + 2] += nv.z * ns;
+				dilate_offsets[a * 4 + 3] += el;
+			}
+
+			if (vertex_kind[i1] == Kind_Border || vertex_kind[i1] == Kind_Fringe)
+			{
+				dilate_offsets[b * 4 + 0] += nv.x * ns;
+				dilate_offsets[b * 4 + 1] += nv.y * ns;
+				dilate_offsets[b * 4 + 2] += nv.z * ns;
+				dilate_offsets[b * 4 + 3] += el;
+			}
+
+			perimeter += el;
+		}
+
+	if (perimeter == 0.f)
+		return;
+
+	float distance = border_loss / perimeter;
+
+#if TRACE
+	printf("dilate: loss %e perimeter %e => distance %e with limit %e\n", border_loss, perimeter, distance, limit);
+#endif
+
+	distance = distance > limit ? limit : distance;
+
+	for (size_t i = 0; i < vertex_count; ++i)
+	{
+		float* n = &dilate_offsets[i * 4];
+
+		if (n[3] > 0.f)
+		{
+			// we average the normals and then divide by length twice: once to normalize, and once to extend the offset into a miter
+			float nx = n[0] / n[3], ny = n[1] / n[3], nz = n[2] / n[3];
+			float nn = nx * nx + ny * ny + nz * nz;
+			float ns = 1.f / (nn > 0.15f ? nn : 0.15f);
+
+			n[0] = nx * ns;
+			n[1] = ny * ns;
+			n[2] = nz * ns;
+		}
+	}
+
+	// dilate positions for all referencing wedges using the canonical offset computed above; no-op for vertices that weren't dilated
+	for (size_t i = 0; i < vertex_count; ++i)
+	{
+		Vector3& v = vertex_positions[i];
+		const float* n = &dilate_offsets[remap[i] * 4];
+
+		v.x += n[0] * distance;
+		v.y += n[1] * distance;
+		v.z += n[2] * distance;
 	}
 }
 
@@ -2636,6 +2732,15 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 
 		if (attribute_count)
 			solveAttributes(vertex_positions, vertex_attributes, vertex_count, attribute_quadrics, attribute_gradients, attribute_count, remap, wedge, vertex_kind, vertex_update);
+
+		if ((options & meshopt_SimplifyDilateBorder) && border_loss > 0.f)
+		{
+			// dilate positions to compensate for lost area, but only up to the collapse vertex error to limit excessive growth
+			float* dilate_offsets = allocator.allocate<float>(vertex_count * 4);
+			float dilate_limit = sqrtf(vertex_error);
+
+			dilateBorders(vertex_positions, dilate_offsets, vertex_count, result, result_count, adjacency, remap, vertex_kind, border_loss, dilate_limit);
+		}
 
 		finalizeVertices(const_cast<float*>(vertex_positions_data), vertex_positions_stride, const_cast<float*>(vertex_attributes_data), vertex_attributes_stride, attribute_weights, attribute_count, vertex_count, vertex_positions, vertex_attributes, sparse_remap, attribute_remap, vertex_scale, vertex_offset, vertex_kind, vertex_update, vertex_lock);
 	}
