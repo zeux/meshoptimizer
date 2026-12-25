@@ -807,6 +807,20 @@ StreamFormat writeKeyframeStream(std::string& bin, cgltf_animation_path_type typ
 {
 	if (type == cgltf_animation_path_type_rotation)
 	{
+		if (!settings.quantize)
+		{
+			for (size_t i = 0; i < data.size(); ++i)
+			{
+				const Attr& a = data[i];
+
+				float v[4] = {a.f[0], a.f[1], a.f[2], a.f[3]};
+				bin.append(reinterpret_cast<const char*>(v), sizeof(v));
+			}
+
+			StreamFormat format = {cgltf_type_vec4, cgltf_component_type_r_32f, false, 16};
+			return format;
+		}
+
 		StreamFormat::Filter filter = settings.compressmore && !has_tangents ? StreamFormat::Filter_Quat : StreamFormat::Filter_None;
 
 		size_t offset = bin.size();
@@ -823,6 +837,20 @@ StreamFormat writeKeyframeStream(std::string& bin, cgltf_animation_path_type typ
 	}
 	else if (type == cgltf_animation_path_type_weights)
 	{
+		if (!settings.quantize)
+		{
+			for (size_t i = 0; i < data.size(); ++i)
+			{
+				const Attr& a = data[i];
+
+				float v[1] = {a.f[0]};
+				bin.append(reinterpret_cast<const char*>(v), sizeof(v));
+			}
+
+			StreamFormat format = {cgltf_type_scalar, cgltf_component_type_r_32f, false, 4};
+			return format;
+		}
+
 		for (size_t i = 0; i < data.size(); ++i)
 		{
 			const Attr& a = data[i];
@@ -836,7 +864,7 @@ StreamFormat writeKeyframeStream(std::string& bin, cgltf_animation_path_type typ
 	}
 	else if (type == cgltf_animation_path_type_translation || type == cgltf_animation_path_type_scale)
 	{
-		StreamFormat::Filter filter = settings.compressmore ? StreamFormat::Filter_Exp : StreamFormat::Filter_None;
+		StreamFormat::Filter filter = settings.quantize && settings.compressmore ? StreamFormat::Filter_Exp : StreamFormat::Filter_None;
 		int bits = (type == cgltf_animation_path_type_translation) ? settings.trn_bits : settings.scl_bits;
 
 		size_t offset = bin.size();
