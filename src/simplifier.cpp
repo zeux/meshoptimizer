@@ -2177,9 +2177,11 @@ static void measureComponents(float* component_errors, size_t component_count, c
 		component_errors[i] = component_errors[i * 4 + 3];
 }
 
-static size_t pruneComponents(unsigned int* indices, size_t index_count, const unsigned int* components, const float* component_errors, size_t component_count, float error_cutoff, float& nexterror)
+static size_t pruneComponents(unsigned int* indices, size_t index_count, const unsigned int* components, const float* component_errors, size_t component_count, const Vector3* vertex_positions, const unsigned char* vertex_kind, float error_cutoff, float& nexterror, float* border_loss)
 {
 	(void)component_count;
+
+	assert(!border_loss || (vertex_positions && vertex_kind));
 
 	size_t write = 0;
 	float min_error = FLT_MAX;
@@ -2198,6 +2200,13 @@ static size_t pruneComponents(unsigned int* indices, size_t index_count, const u
 			indices[write + 1] = v1;
 			indices[write + 2] = v2;
 			write += 3;
+		}
+		else if (border_loss)
+		{
+			unsigned char k0 = vertex_kind[v0], k1 = vertex_kind[v1], k2 = vertex_kind[v2];
+
+			if (k0 == Kind_Border || k0 == Kind_Fringe || k1 == Kind_Border || k1 == Kind_Fringe || k2 == Kind_Border || k2 == Kind_Fringe)
+				*border_loss += getTriangleArea(vertex_positions[v0], vertex_positions[v1], vertex_positions[v2]);
 		}
 	}
 
@@ -2666,6 +2675,8 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	float error_scale = (options & meshopt_SimplifyErrorAbsolute) ? vertex_scale : 1.f;
 	float error_limit = (target_error * target_error) / (error_scale * error_scale);
 
+	float* border_loss_opt = (options & meshopt_SimplifyDilateBorder) ? &border_loss : NULL;
+
 	while (result_count > target_index_count)
 	{
 		// note: throughout the simplification process adjacency structure reflects welded topology for result-in-progress
@@ -2693,7 +2704,7 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 
 		memset(collapse_locked, 0, vertex_count);
 
-		size_t collapses = performEdgeCollapses(collapse_remap, collapse_locked, edge_collapses, edge_collapse_count, collapse_order, remap, wedge, vertex_kind, loop, loopback, vertex_positions, adjacency, triangle_collapse_goal, error_limit, result_error, (options & meshopt_SimplifyDilateBorder) ? &border_loss : NULL);
+		size_t collapses = performEdgeCollapses(collapse_remap, collapse_locked, edge_collapses, edge_collapse_count, collapse_order, remap, wedge, vertex_kind, loop, loopback, vertex_positions, adjacency, triangle_collapse_goal, error_limit, result_error, border_loss_opt);
 
 		// no edges can be collapsed any more due to hitting the error limit or triangle collapse limit
 		if (collapses == 0)
@@ -2713,7 +2724,7 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		result_count = remapIndexBuffer(result, result_count, collapse_remap, remap);
 
 		if ((options & meshopt_SimplifyPrune) && result_count > target_index_count && component_nexterror <= vertex_error)
-			result_count = pruneComponents(result, result_count, components, component_errors, component_count, vertex_error, component_nexterror);
+			result_count = pruneComponents(result, result_count, components, component_errors, component_count, vertex_positions, vertex_kind, vertex_error, component_nexterror, border_loss_opt);
 	}
 
 	// at this point, component_nexterror might be stale: component it references may have been removed through a series of edge collapses
@@ -2734,7 +2745,7 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 			if (component_errors[i] > component_maxerror && component_errors[i] <= component_cutoff)
 				component_maxerror = component_errors[i];
 
-		size_t new_count = pruneComponents(result, result_count, components, component_errors, component_count, component_cutoff, component_nexterror);
+		size_t new_count = pruneComponents(result, result_count, components, component_errors, component_count, vertex_positions, vertex_kind, component_cutoff, component_nexterror, border_loss_opt);
 		if (new_count == result_count && !component_nextstale)
 			break;
 
@@ -2993,7 +3004,7 @@ size_t meshopt_simplifyPrune(unsigned int* destination, const unsigned int* indi
 	measureComponents(component_errors, component_count, components, vertex_positions, vertex_count);
 
 	float component_nexterror = 0;
-	size_t result_count = pruneComponents(result, index_count, components, component_errors, component_count, target_error * target_error, component_nexterror);
+	size_t result_count = pruneComponents(result, index_count, components, component_errors, component_count, NULL, NULL, target_error * target_error, component_nexterror, NULL);
 
 	return result_count;
 }
