@@ -162,6 +162,7 @@
 				prune: true,
 				regularize: false,
 				solve: false,
+				foliage: false,
 				useAttributes: true,
 				autoTextureWeight: false,
 				errorThresholdLog10: 1,
@@ -215,6 +216,7 @@
 			guiSimplify.add(settings, 'prune').onChange(simplify);
 			guiSimplify.add(settings, 'regularize').onChange(simplify);
 			guiSimplify.add(settings, 'solve').onChange(simplify);
+			guiSimplify.add(settings, 'foliage').onChange(simplify);
 			guiSimplify.add(settings, 'preprune', 0, 0.2, 0.01).onChange(simplify);
 			guiSimplify.add(settings, 'useAttributes').onChange(simplify).onFinishChange(updateSettings);
 
@@ -417,7 +419,7 @@
 				});
 
 				// Create renderer
-				var renderer = new THREE.WebGLRenderer();
+				var renderer = new THREE.WebGLRenderer({ antialias: true });
 				renderer.setPixelRatio(window.devicePixelRatio);
 				rendererContainer.appendChild(renderer.domElement);
 				renderers.push(renderer);
@@ -455,6 +457,17 @@
 
 				// Update label clickability for all views
 				updateLabelsClickability();
+			}
+
+			function shuffleTriangles(indices) {
+				THREE.MathUtils.seededRandom(42);
+
+				for (var i = indices.length / 3 - 1; i > 0; --i) {
+					var j = Math.floor(THREE.MathUtils.seededRandom() * (i + 1));
+					var tri = indices.slice(i * 3, i * 3 + 3);
+					indices.copyWithin(i * 3, j * 3, j * 3 + 3);
+					indices.set(tri, j * 3);
+				}
 			}
 
 			function simplifyMesh(geo, threshold, scale) {
@@ -548,8 +561,8 @@
 				if (settings.permissive) {
 					flags.push('Permissive');
 				}
-				if (settings.debugOverlay) {
-					flags.push('_InternalDebug');
+				if (settings.foliage) {
+					flags.push('DilateBorder');
 				}
 
 				var locks = new Uint8Array(geo.attributes.position.count);
@@ -599,13 +612,33 @@
 				}
 
 				var S = MeshoptSimplifier; // to avoid line breaks below...
+				var error = 0;
+
+				if (settings.foliage && !settings.sloppy) {
+					// foliage simplification via border dilation needs iterative simplification and, ideally, a shuffled input
+					shuffleTriangles(indices);
+
+					while (indices.length > target * 2) {
+						var step = Math.floor(indices.length / 6) * 3;
+						var r = S.simplifyWithUpdate(indices, positions, stride, attrib, attributes, attrib_weights, locks, step, threshold, flags);
+						indices = indices.slice(0, r[0]);
+						error = Math.max(error, r[1]);
+						if (r[0] > step) break;
+					}
+				}
+
+				if (settings.debugOverlay) {
+					// push flag after iterative simplification to just get debug markup on final round
+					flags.push('_InternalDebug');
+				}
+
 				var res = settings.sloppy
 					? S.simplifySloppy(indices, positions, stride, null, target, threshold)
-					: settings.solve
+					: settings.solve || settings.foliage
 						? S.simplifyWithUpdate(indices, positions, stride, attrib, attributes, attrib_weights, locks, target, threshold, flags)
 						: S.simplifyWithAttributes(indices, positions, stride, attrib, attributes, attrib_weights, locks, target, threshold, flags);
 
-				if (!settings.sloppy && settings.solve) {
+				if (!settings.sloppy && (settings.solve || settings.foliage)) {
 					res[0] = indices.slice(0, res[0]);
 				}
 
@@ -682,8 +715,8 @@
 				rgeo.index.count = dind.length;
 				rgeo.index.needsUpdate = true;
 
-				if (settings.solve) {
-					rgeo.attributes.position = new THREE.BufferAttribute(positions, stride);
+				if (settings.solve || settings.foliage) {
+					rgeo.attributes.position = new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(positions, stride), 3, 0);
 
 					if (settings.useAttributes) {
 						for (var i = 0, e = geo.attributes.position.count; i < e; ++i) {
@@ -716,7 +749,7 @@
 
 				rgeo.addGroup(0, dlen, 0);
 
-				return [rgeo, dlen / 3, res[1]];
+				return [rgeo, dlen / 3, Math.max(error, res[1])];
 			}
 
 			function simplifyPoints(geo) {
@@ -816,6 +849,14 @@
 										new THREE.MeshBasicMaterial({ color: 0xff9f00, wireframe: true }), // mixed edge
 										new THREE.MeshBasicMaterial({ color: 0x9f5f9f, wireframe: true }), // complex, no loop
 									];
+								}
+
+								// default mips result in loss of coverage for alpha tested leaves; ideally this requires alpha test aware mip gen...
+								var material = object.material[0];
+								var filter = settings.foliage ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
+								if (material.map && material.alphaTest > 0 && material.map.minFilter != filter) {
+									material.map.minFilter = filter;
+									material.map.needsUpdate = true;
 								}
 
 								var scale = settings.errorScaled ? getRadius(object) / extent : 1.0;
