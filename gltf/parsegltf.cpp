@@ -560,6 +560,9 @@ static bool freeUnusedBuffers(cgltf_data* data)
 
 static cgltf_result decompressMeshopt(cgltf_data* data)
 {
+	// the decoding below assumes the data was validated so it can omit various bounds and validity checks
+	bool decompressed = false;
+
 	for (size_t i = 0; i < data->buffer_views_count; ++i)
 	{
 		if (!data->buffer_views[i].has_meshopt_compression)
@@ -576,6 +579,7 @@ static cgltf_result decompressMeshopt(cgltf_data* data)
 			return cgltf_result_out_of_memory;
 
 		data->buffer_views[i].data = result;
+		decompressed = true;
 
 		int rc = -1;
 
@@ -623,7 +627,8 @@ static cgltf_result decompressMeshopt(cgltf_data* data)
 		}
 	}
 
-	return cgltf_result_success;
+	// since validation was only run on the original data, we need to validate the decompressed data
+	return decompressed ? cgltf_validate(data) : cgltf_result_success;
 }
 
 static cgltf_data* parseGltf(cgltf_data* data, cgltf_result result, std::vector<Mesh>& meshes, std::vector<Animation>& animations, const char** error)
