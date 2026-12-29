@@ -973,7 +973,7 @@ void mtl_clean(fastObjMaterial* mtl)
 static
 const char* read_mtl_int(const char* p, int* v)
 {
-    return parse_int(p, v);
+    return parse_int(skip_whitespace(p), v);
 }
 
 
@@ -1056,12 +1056,13 @@ int read_mtllib(fastObjData* data, void* file, const fastObjCallbacks* callbacks
     /* Read entire file */
     n = callbacks->file_size(file, user_data);
 
-    contents = (char*)(memory_realloc(0, n + 1));
+    contents = (char*)(memory_realloc(0, n + 2));
     if (!contents)
         return 0;
 
     l = callbacks->file_read(file, contents, n, user_data);
     contents[l] = '\n';
+    contents[l + 1] = '\n';
 
     mtl = mtl_default();
 

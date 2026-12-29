@@ -145,6 +145,19 @@ static void parseNodesObj(fastObjMesh* obj, cgltf_data* data)
 		data->scenes->nodes[oi] = &data->nodes[oi];
 }
 
+static bool validateIndices(const fastObjMesh* obj)
+{
+	for (unsigned int i = 0; i < obj->index_count; ++i)
+	{
+		const fastObjIndex& ii = obj->indices[i];
+
+		if (ii.p >= obj->position_count || ii.t >= obj->texcoord_count || ii.n >= obj->normal_count)
+			return false;
+	}
+
+	return true;
+}
+
 static void parseMeshObj(fastObjMesh* obj, unsigned int face_offset, unsigned int face_vertex_offset, unsigned int face_count, unsigned int face_vertex_count, unsigned int index_count, Mesh& mesh)
 {
 	std::vector<unsigned int> remap(face_vertex_count);
@@ -227,7 +240,7 @@ static void parseMeshObj(fastObjMesh* obj, unsigned int face_offset, unsigned in
 			}
 
 			vertex_offset += face_vertices;
-			index_offset += (face_vertices - 1) * 2;
+			index_offset += face_vertices < 2 ? 0 : (face_vertices - 1) * 2;
 		}
 		else
 		{
@@ -241,7 +254,7 @@ static void parseMeshObj(fastObjMesh* obj, unsigned int face_offset, unsigned in
 			}
 
 			vertex_offset += face_vertices;
-			index_offset += (face_vertices - 2) * 3;
+			index_offset += face_vertices < 3 ? 0 : (face_vertices - 2) * 3;
 		}
 	}
 
@@ -258,6 +271,7 @@ static void parseMeshGroupObj(fastObjMesh* obj, const fastObjGroup& og, cgltf_da
 	{
 		unsigned int mi = obj->face_materials[face_offset];
 		unsigned char isl = obj->face_lines ? obj->face_lines[face_offset] : 0;
+		unsigned int face_indices = isl ? 2 : 3;
 
 		unsigned int face_count = 0;
 		unsigned int face_vertex_count = 0;
@@ -267,7 +281,7 @@ static void parseMeshGroupObj(fastObjMesh* obj, const fastObjGroup& og, cgltf_da
 		{
 			face_count += 1;
 			face_vertex_count += obj->face_vertices[fj];
-			index_count += isl ? (obj->face_vertices[fj] - 1) * 2 : (obj->face_vertices[fj] - 2) * 3;
+			index_count += obj->face_vertices[fj] < face_indices ? 0 : (obj->face_vertices[fj] - (face_indices - 1)) * face_indices;
 		}
 
 		meshes.push_back(Mesh());
@@ -299,6 +313,13 @@ cgltf_data* parseObj(const char* path, std::vector<Mesh>& meshes, const char** e
 	if (!obj)
 	{
 		*error = "file not found";
+		return NULL;
+	}
+
+	if (!validateIndices(obj))
+	{
+		*error = "face index out of range";
+		fast_obj_destroy(obj);
 		return NULL;
 	}
 
