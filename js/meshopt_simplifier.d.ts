@@ -1,6 +1,16 @@
 // This file is part of meshoptimizer library and is distributed under the terms of MIT License.
 // Copyright (C) 2016-2026, by Arseny Kapoulkine
-export type SimplifierFlags = 'LockBorder' | 'Sparse' | 'ErrorAbsolute' | 'Prune' | 'Regularize' | 'Permissive' | 'RegularizeLight' | 'PreserveFolds' | 'ErrorClamped';
+export type SimplifierFlags =
+	| 'LockBorder'
+	| 'Sparse'
+	| 'ErrorAbsolute'
+	| 'Prune'
+	| 'Regularize'
+	| 'Permissive'
+	| 'RegularizeLight'
+	| 'PreserveFolds'
+	| 'ErrorClamped'
+	| 'DilateBorder';
 export type RemesherFlags = 'Shell' | 'Solve' | 'Smooth' | 'Thicken';
 
 /** @deprecated Use SimplifierFlags instead. */

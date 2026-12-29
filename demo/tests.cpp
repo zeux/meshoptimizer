@@ -2714,6 +2714,72 @@ static void simplifyFolds()
 	assert(memcmp(result, expected, sizeof(expected)) == 0);
 }
 
+static void simplifyDilateBorder()
+{
+	// two disjoint quads
+	float vb[8][3] = {
+	    {0, 0, 0},
+	    {1, 0, 0},
+	    {0, 1, 0},
+	    {1, 1, 0},
+	    {3, 0, 0},
+	    {3, 0, 1},
+	    {3, 1, 0},
+	    {3, 1, 1},
+	};
+
+	unsigned int ib[12] = {
+	    0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7 //
+	};
+
+	assert(meshopt_simplifyWithUpdate(ib, 12, vb[0], 8, 3 * sizeof(float), NULL, 0, NULL, 0, NULL, 6, 1.f, meshopt_SimplifyDilateBorder) == 6);
+
+	unsigned int expected[] = {
+	    4, 5, 6, 6, 5, 7 //
+	};
+
+	assert(memcmp(ib, expected, sizeof(expected)) == 0);
+
+	// remaining quad expands to compensate for the collapsed quad
+	float area = (vb[6][1] - vb[4][1]) * (vb[5][2] - vb[4][2]);
+	assert(fabsf(area - 2.f) < 1e-5f);
+}
+
+static void simplifyDilateBorderPrune()
+{
+	// two triangle fans with a locked vertex
+	float vb[8][3] = {
+	    {0, 0, 0},
+	    {3, 0, 0},
+	    {0, 3, 0},
+	    {1, 1, 0},
+	    {10, 0, 0},
+	    {16, 0, 0},
+	    {10, 6, 0},
+	    {12, 2, 0},
+	};
+
+	unsigned char lock[8] = {0, 0, 0, 1, 0, 0, 0, 1};
+
+	unsigned int ib[18] = {
+	    3, 0, 1, 3, 1, 2, 3, 2, 0,
+	    7, 4, 5, 7, 5, 6, 7, 6, 4 //
+	};
+
+	assert(meshopt_simplifyWithUpdate(ib, 18, vb[0], 8, 3 * sizeof(float), NULL, 0, NULL, 0, lock, 9, 1.f, meshopt_SimplifyDilateBorder) == 18);
+	assert(meshopt_simplifyWithUpdate(ib, 18, vb[0], 8, 3 * sizeof(float), NULL, 0, NULL, 0, lock, 9, 1.f, meshopt_SimplifyDilateBorder | meshopt_SimplifyPrune) == 9);
+
+	unsigned int expected[] = {
+	    7, 4, 5, 7, 5, 6, 7, 6, 4 //
+	};
+
+	assert(memcmp(ib, expected, sizeof(expected)) == 0);
+
+	// remaining triangle fan expands to compensate for the pruned triangles
+	float area = ((vb[5][0] - vb[4][0]) * (vb[6][1] - vb[4][1]) - (vb[5][1] - vb[4][1]) * (vb[6][0] - vb[4][0])) * 0.5f;
+	assert(fabsf(area - (6 * 6 / 2.f + 3 * 3 / 2.f)) < 1e-3f);
+}
+
 static void filterTriangles()
 {
 	// v0/v3 match fully; v0/v4 match on prefix only
@@ -3704,6 +3770,8 @@ void runTests()
 	simplifyUpdateLocked(0);
 	simplifyUpdateLocked(meshopt_SimplifySparse);
 	simplifyFolds();
+	simplifyDilateBorder();
+	simplifyDilateBorderPrune();
 
 	filterTriangles();
 	adjacency();
