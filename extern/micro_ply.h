@@ -213,13 +213,14 @@ static bool _ply_starts_with(const char *str, const char *prefix) {
 	return true;
 }
 
-static void _ply_get_word(const char *start, char *out, size_t out_size) {
+static size_t _ply_get_word(const char *start, char *out, size_t out_size) {
 	size_t count = 0;
 	while (*start != ' ' && *start != '\t' && *start != '\n' && *start != '\r' && *start != '\0' && count+1 < out_size) {
 		out[count] = *start++;
 		count++;
 	}
 	out[count] = '\0';
+	return *start ? count + 1 : count;
 }
 
 static void _ply_type_info(const char *str, uint8_t *type, uint8_t *bytes) {
@@ -234,10 +235,9 @@ static void _ply_type_info(const char *str, uint8_t *type, uint8_t *bytes) {
 }
 
 bool ply_read(const void *file_data, size_t data_size, ply_file_t *out_file) {
-	(void)data_size; // unused for now
-
 	// Check file signature
 	char *file = (char*)file_data;
+	char *end  = file + data_size;
 	if (!_ply_starts_with(file, "ply"))
 		return false;
 
@@ -250,7 +250,7 @@ bool ply_read(const void *file_data, size_t data_size, ply_file_t *out_file) {
 	char *line = strchr(file, '\n');
 	char  word[128];
 	while(true) {
-		if (!line) return false;
+		if (!line) { ply_free(out_file); return false; }
 		line += 1;
 
 		if (_ply_starts_with(line, "format ")) {
@@ -262,9 +262,11 @@ bool ply_read(const void *file_data, size_t data_size, ply_file_t *out_file) {
 		} else if (_ply_starts_with(line, "element ")) {
 			ply_element_t el;
 			memset(&el, 0, sizeof(el));
-			_ply_get_word(line + sizeof("element"), el.name, sizeof(el.name));
-			_ply_get_word(line + sizeof("element ") + strlen(el.name), word, sizeof(word));
+			size_t off = sizeof("element");
+			off += _ply_get_word(line + off, el.name, sizeof(el.name));
+			_ply_get_word(line + off, word, sizeof(word));
 			el.count = atoi(word);
+			if ((size_t)el.count > data_size) { ply_free(out_file); return false; }
 
 			out_file->count   += 1;
 			out_file->elements = (ply_element_t*)realloc(out_file->elements, sizeof(ply_element_t) * (out_file->count));
@@ -272,22 +274,21 @@ bool ply_read(const void *file_data, size_t data_size, ply_file_t *out_file) {
 		} else if (_ply_starts_with(line, "property ")) {
 			ply_prop_t prop;
 			memset(&prop, 0, sizeof(prop));
-			_ply_get_word(line + sizeof("property"), word, sizeof(word));
+			size_t off = sizeof("property");
+			off += _ply_get_word(line + off, word, sizeof(word));
 
 			if (strcmp(word, "list"  ) == 0) {
-				size_t off = sizeof("property ") + strlen(word);
-				_ply_get_word(line + off, word, sizeof(word));
+				off += _ply_get_word(line + off, word, sizeof(word));
 				_ply_type_info(word, &prop.type, &prop.bytes);
-				off += strlen(word) + 1;
-				_ply_get_word(line + off, word, sizeof(word));
+				off += _ply_get_word(line + off, word, sizeof(word));
 				_ply_type_info(word, &prop.list_type, &prop.list_bytes);
-				off += strlen(word) + 1;
 				_ply_get_word(line + off, prop.name, sizeof(prop.name));
 			} else {
 				_ply_type_info(word, &prop.type, &prop.bytes);
-				_ply_get_word(line + sizeof("property ") + strlen(word), prop.name, sizeof(prop.name));
+				_ply_get_word(line + off, prop.name, sizeof(prop.name));
 			}
 
+			if (out_file->count == 0) { ply_free(out_file); return false; }
 			ply_element_t *el   = &out_file->elements[out_file->count-1];
 			prop.offset = (uint16_t)el->data_stride;
 			el->data_stride    += prop.bytes;
@@ -295,7 +296,8 @@ bool ply_read(const void *file_data, size_t data_size, ply_file_t *out_file) {
 			el->properties      = (ply_prop_t*)realloc(el->properties, sizeof(ply_prop_t) * el->property_count);
 			el->properties[el->property_count-1] = prop;
 		} else if (_ply_starts_with(line, "end_header")) {
-			line = strchr(line, '\n')+1;
+			line = strchr(line, '\n');
+			line = line ? line + 1 : end;
 			break;
 		}
 		line = strchr(line, '\n');
@@ -319,21 +321,22 @@ bool ply_read(const void *file_data, size_t data_size, ply_file_t *out_file) {
 		// If it's a list type
 		if (el->property_count == 1 && el->properties[0].list_type != 0) {
 			const ply_prop_t* p = &el->properties[0];
-			int32_t list_cap   = el->count * 4;
-			int32_t list_count = 0;
+			size_t list_cap   = (size_t)el->count * 4;
+			size_t list_count = 0;
 			el->list_data = malloc(p->list_bytes * list_cap);
+			if (el->list_data == NULL) { ply_free(out_file); return false; }
 			uint8_t *list_data = (uint8_t*)el->list_data;
 
 			if (format == ply_fmt_ascii) {
 				for (int32_t e = 0; e < el->count; e++) {
+					if (line == end) { ply_free(out_file); return false; }
 					size_t off = 0;
-					_ply_get_word(line + off, word, sizeof(word));
-					off += strlen(word) + 1;
+					off += _ply_get_word(line + off, word, sizeof(word));
 					int32_t count = atoi(word);
 					_ply_convert(data, p->bytes, p->type, (uint8_t*)&count, sizeof(count), ply_prop_int);
 					for (int32_t c = 0; c < count; c++) {
-						_ply_get_word(line + off, word, sizeof(word));
-						off += strlen(word) + 1;
+						if (line[off] == '\0') { ply_free(out_file); return false; }
+						off += _ply_get_word(line + off, word, sizeof(word));
 						if      (p->list_type == ply_prop_uint)    { uint64_t val = atol(word); _ply_convert(list_data, p->list_bytes, p->list_type, (uint8_t*)&val, sizeof(uint64_t), ply_prop_uint   ); }
 						else if (p->list_type == ply_prop_decimal) { double   val = MICRO_PLY_ATOF(word); _ply_convert(list_data, p->list_bytes, p->list_type, (uint8_t*)&val, sizeof(double  ), ply_prop_decimal); }
 						else                                       { int64_t  val = atol(word); _ply_convert(list_data, p->list_bytes, p->list_type, (uint8_t*)&val, sizeof(int64_t ), ply_prop_int    ); }
@@ -345,20 +348,24 @@ bool ply_read(const void *file_data, size_t data_size, ply_file_t *out_file) {
 							list_data = ((uint8_t*)el->list_data) + (list_count * p->list_bytes);
 						}
 					}
-					line = strchr(line, '\n') + 1;
+					line = strchr(line, '\n');
+					line = line ? line + 1 : end;
 					data += p->bytes;
 				}
 			} else if (format == ply_fmt_binary_le) {
 				for (int32_t e = 0; e < el->count; e++) {
 					// Get the count of items in this element
+					if (p->bytes > (size_t)(end - line)) { ply_free(out_file); return false; }
 					memcpy(data, line, p->bytes);
 					int32_t count = 0;
 					_ply_convert((uint8_t*)&count, sizeof(count), ply_prop_int, data, p->bytes, p->type);
 					line += p->bytes;
 					data += p->bytes;
 
+					if ((size_t)count > (size_t)(end - line) / p->list_bytes) { ply_free(out_file); return false; }
+
 					// Make sure we have room for the elements
-					int32_t needed = list_count + count;
+					size_t needed = list_count + count;
 					if (needed > list_cap) {
 						list_cap      = needed > list_cap * 2 ? needed : list_cap * 2;
 						el->list_data = realloc(el->list_data, (size_t)p->list_bytes * list_cap);
@@ -374,20 +381,22 @@ bool ply_read(const void *file_data, size_t data_size, ply_file_t *out_file) {
 		} else {
 			if (format == ply_fmt_ascii) {
 				for (int32_t e = 0; e < el->count; e++) {
+					if (line == end) { ply_free(out_file); return false; }
 					size_t off = 0;
 					for (int32_t prop = 0; prop < el->property_count; prop++) {
 						const ply_prop_t* p = &el->properties[prop];
-						_ply_get_word(line + off, word, sizeof(word));
-						off += strlen(word) + 1;
+						off += _ply_get_word(line + off, word, sizeof(word));
 						if      (p->type == ply_prop_decimal) { double   val = MICRO_PLY_ATOF(word); _ply_convert(data+p->offset, p->bytes, p->type, (uint8_t*)&val, sizeof(double  ), ply_prop_decimal); }
 						else if (p->type == ply_prop_int)     { int64_t  val = atol(word); _ply_convert(data+p->offset, p->bytes, p->type, (uint8_t*)&val, sizeof(int64_t ), ply_prop_int    ); }
 						else                                  { uint64_t val = atol(word); _ply_convert(data+p->offset, p->bytes, p->type, (uint8_t*)&val, sizeof(uint64_t), ply_prop_uint   ); }
 					}
-					line = strchr(line, '\n') + 1;
+					line = strchr(line, '\n');
+					line = line ? line + 1 : end;
 					data += el->data_stride;
 				}
 			} else if (format == ply_fmt_binary_le) {
-				size_t copy = el->data_stride * el->count;
+				size_t copy = (size_t)el->data_stride * el->count;
+				if (copy > (size_t)(end - line)) { ply_free(out_file); return false; }
 				memcpy(data, line, copy);
 				data += copy;
 				line += copy;
